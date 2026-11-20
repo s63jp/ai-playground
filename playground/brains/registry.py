@@ -1,6 +1,8 @@
 """Read-only brain registry: discover manifests, verify artefacts, rebuild the index.
 
-Manifest (`brain_manifest/1`), one file per brain at manifests/<brain_id>.json:
+Manifest (`brain_manifest/1` legacy, `brain_manifest/2` written by M-C), one file per brain.
+A /2 manifest is named by its brain_uid (manifests/<brain_uid>.json) and must carry it; a /1
+manifest is named by its brain_id. Shape shown is /1:
 
     {
       "format": "brain_manifest/1",
@@ -54,7 +56,9 @@ from pathlib import Path, PurePosixPath
 from ..config import resolve_path
 from ..ml.registry import _hash as _seal_hash
 
-MANIFEST_FORMAT = "brain_manifest/1"
+MANIFEST_FORMAT = "brain_manifest/1"          # legacy: readable, never written by M-C
+MANIFEST_FORMAT_V2 = "brain_manifest/2"       # written by M-C registrations (brain_uid required)
+SUPPORTED_MANIFEST_FORMATS = (MANIFEST_FORMAT, MANIFEST_FORMAT_V2)
 INDEX_FORMAT = "brain_index/1"
 
 STATUS_OK = "ok"
@@ -69,7 +73,9 @@ SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
 ML_ARTEFACT_RE = re.compile(r"^ml/models/[A-Za-z0-9_\-]{1,40}/[A-Za-z0-9_\-]{1,40}/v\d+\.json$")
 
 _METADATA_KEYS = ("version", "created_at", "lineage", "format", "contract", "compatibility",
-                  "training_history", "evaluations")
+                  "training_history", "evaluations", "brain_uid", "identity_sha256",
+                  "contract_sha256", "registered_by")
+UUID4_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
 
 class _Invalid(Exception):
@@ -142,9 +148,10 @@ class BrainRegistry:
             out = [r for r in out if r.get("brain_type") == brain_type]
         return out
 
-    def get(self, brain_id: str) -> dict | None:
+    def get(self, key: str) -> dict | None:
+        """Look up by brain_id (the slug) or by the manifest's file stem (the brain_uid)."""
         for rec in self.scan():
-            if rec["brain_id"] == brain_id:
+            if rec["brain_id"] == key or Path(rec["manifest"]).stem == key:
                 return rec
         return None
 
@@ -161,9 +168,11 @@ class BrainRegistry:
             return self._done(rec, STATUS_INVALID, "manifest is not a JSON object")
 
         rec.update(_metadata(body))
+        if isinstance(body.get("brain_id"), str):
+            rec["brain_id"] = body["brain_id"]          # the human slug, not the file name
         rec["brain_type"] = body.get("brain_type") if isinstance(body.get("brain_type"), str) else None
         fmt = body.get("format")
-        if fmt != MANIFEST_FORMAT:
+        if fmt not in SUPPORTED_MANIFEST_FORMATS:
             if isinstance(fmt, str) and fmt.startswith("brain_manifest/"):
                 return self._done(rec, STATUS_UNSUPPORTED,
                                   f"manifest format {fmt!r} is not understood by this code; preserved unread")
@@ -214,7 +223,13 @@ class BrainRegistry:
 
     @staticmethod
     def _check_fields(path: Path, body: dict) -> None:
-        if body.get("brain_id") != path.stem:
+        if body.get("format") == MANIFEST_FORMAT_V2 and "brain_uid" not in body:
+            raise _Invalid("brain_manifest/2 requires brain_uid")
+        if "brain_uid" in body:
+            # registered manifests (M-C): the file is named by the UID, and the UID is a UUIDv4
+            if body.get("brain_uid") != path.stem or not UUID4_RE.match(path.stem):
+                raise _Invalid("brain_uid must be a UUIDv4 equal to the manifest file name")
+        elif body.get("brain_id") != path.stem:
             raise _Invalid(f"brain_id {body.get('brain_id')!r} does not match file name {path.stem!r}")
         if not isinstance(body.get("brain_id"), str) or not BRAIN_ID_RE.match(body["brain_id"]):
             raise _Invalid("brain_id must be 1-60 letters, digits, '_' or '-'")

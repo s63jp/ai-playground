@@ -157,7 +157,7 @@ def test_unknown_brain_type_is_preserved_not_corrupted(exp):
 
 
 def test_future_manifest_format_is_preserved_unread(exp):
-    body = {"format": "brain_manifest/2", "brain_id": "from_the_future", "brain_type": "rl_checkpoint",
+    body = {"format": "brain_manifest/3", "brain_id": "from_the_future", "brain_type": "rl_checkpoint",
             "novel_field": {"x": 1}}
     p = exp / "brains" / "manifests" / "from_the_future.json"
     _write_json(p, body)

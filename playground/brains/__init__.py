@@ -13,6 +13,8 @@ This milestone reads and verifies. It never writes a manifest, never writes a
 brain artefact, and creates no directories unless `write_index()` is asked to
 write `index.json`. See docs/PROJECT_REVIEW_2026-11-20.md.
 """
+from .lock import RegistryLock, RegistryLockError  # noqa: F401
+from .writer import register_brain  # noqa: F401
 from .registry import (  # noqa: F401
     BrainRegistry,
     default_root,
