@@ -212,11 +212,20 @@ STAGE_LADDERS = {"m7_s1": M7_S1_STAGES}
 # playground/rl/s1_eval.py): this one only clears the START of training.
 _M7_S1_W_WINDOW = (0.75, 5.18)   # measured [signal floor, equilibrium ceiling]
 
+# Owner authorisation for S1 training (decision 2026-11-20, A-15). The
+# calibration window above is evidence that the coefficient is sound; it is NOT
+# permission to launch. S1 training stays blocked until this is set True by an
+# explicit owner-approved change.
+M7_S1_LAUNCH_AUTHORISED = False
+
 
 def m7_s1_launch_block_reason() -> str | None:
     """None when the S1 limb ladder is cleared to train; otherwise the
     human-readable reason it is blocked. Checked by every launch path (the CLI
     ``--stages m7_s1`` and the live session)."""
+    if not M7_S1_LAUNCH_AUTHORISED:
+        return ("S1 launch is not authorised by the owner (decision "
+                "2026-11-20); see docs/PROJECT_REVIEW_2026-11-20.md §8.1")
     lo, hi = _M7_S1_W_WINDOW
     if not (lo <= _M7_S1_W <= hi):
         return (f"limb_tracking coefficient w={_M7_S1_W} is outside the "

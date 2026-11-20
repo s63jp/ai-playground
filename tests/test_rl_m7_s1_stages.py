@@ -220,12 +220,21 @@ def test_limb_tracking_active_group_only():
 
 
 # -------------------------------------------------------------- launcher
-def test_s1_launch_gate_cleared_when_calibrated():
-    """The calibration launch gate is SATISFIED while the shipped
-    limb_tracking coefficient sits inside the measured feasible window (the
-    baseline probe recorded w=2.0 in [0.75, 5.18])."""
-    from playground.rl.curriculum import m7_s1_launch_block_reason
-    assert m7_s1_launch_block_reason() is None
+def test_s1_launch_gate_blocked_without_owner_authorisation():
+    """Decision 2026-11-20 (A-15): S1 launch is NOT authorised. Even with the
+    shipped coefficient inside the calibration window, the gate must block."""
+    import playground.rl.curriculum as cur
+    assert cur.M7_S1_LAUNCH_AUTHORISED is False
+    reason = cur.m7_s1_launch_block_reason()
+    assert reason and "not authorised" in reason
+
+
+def test_s1_launch_gate_clear_only_when_authorised_and_calibrated(monkeypatch):
+    """Once the owner authorises launch AND the shipped coefficient sits inside
+    the measured window (w=2.0 in [0.75, 5.18]), the gate clears."""
+    import playground.rl.curriculum as cur
+    monkeypatch.setattr(cur, "M7_S1_LAUNCH_AUTHORISED", True)
+    assert cur.m7_s1_launch_block_reason() is None
 
 
 def test_s1_launch_gate_blocks_uncalibrated(monkeypatch, tmp_path):
@@ -236,6 +245,7 @@ def test_s1_launch_gate_blocks_uncalibrated(monkeypatch, tmp_path):
     import playground.rl.curriculum as cur
     import scripts.rl_ppo as rl_ppo
     from playground.rl.ppo import PPOError
+    monkeypatch.setattr(cur, "M7_S1_LAUNCH_AUTHORISED", True)  # isolate the window check
     monkeypatch.setattr(cur, "_M7_S1_W", 0.1)   # below the measured signal floor
     reason = cur.m7_s1_launch_block_reason()
     assert reason and "outside the measured calibration window" in reason

@@ -114,10 +114,13 @@ def test_s1_start_blocked_when_uncalibrated(tmp_path, monkeypatch):
     assert sess.state == "idle"
 
 
-def test_s1_start_builds_limb_ladder(tmp_path):
-    """With the gate satisfied (shipped w=2.0), an S1 start builds the
-    standing+limb ladder and records the limb stage in the run config."""
+def test_s1_start_builds_limb_ladder(tmp_path, monkeypatch):
+    """With the gate satisfied (owner authorisation granted for this test only,
+    shipped w=2.0 in window), an S1 start builds the standing+limb ladder and
+    records the limb stage in the run config."""
     import json
+    import playground.rl.curriculum as cur
+    monkeypatch.setattr(cur, "M7_S1_LAUNCH_AUTHORISED", True)
     sess = _make_session(tmp_path)
     r = sess.start(objective="m7_s1_head", total_steps=30, name="s1run",
                    stage_budgets={"standing": 10})
