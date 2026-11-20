@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import time
 import uuid
@@ -28,6 +29,7 @@ from .registry import (BRAIN_ID_RE, ML_ARTEFACT_RE, MANIFEST_FORMAT_V2, STATUS_O
                        _seal_hash)
 
 REGISTERED_BY = "registry-writer/M-C"
+TRAINING_RUN_RE = re.compile(r"^[A-Za-z0-9_\-]{1,60}$")
 
 RULE_BAD_INPUT = "R_BAD_INPUT"
 RULE_ARTEFACT_MISSING = "R_ARTEFACT_MISSING"
@@ -37,6 +39,7 @@ RULE_DUPLICATE_IDENTITY = "R_DUPLICATE_IDENTITY"
 RULE_DUPLICATE_UID = "R_DUPLICATE_UID"
 RULE_BRAIN_ID_TAKEN = "R_BRAIN_ID_TAKEN"
 RULE_LOCK = "R_LOCK"
+RULE_PARENT_MISSING = "R_PARENT_MISSING"
 
 
 class _NoContract(Exception):
@@ -97,9 +100,24 @@ def _extract_ml(body: dict) -> dict:
 _EXTRACTORS = {"rl_checkpoint": _extract_rl, "ml_model": _extract_ml}
 
 
+def _child_lineage(parent: dict) -> dict:
+    """Lineage fields for a brain derived from `parent` (M-D resume). The ancestry hash binds the
+    parent's identity and its own ancestry, so a child's record cannot be re-pointed silently."""
+    p_lin = parent.get("lineage") if isinstance(parent.get("lineage"), dict) else {}
+    return {"lineage_id": p_lin.get("lineage_id") or parent["brain_uid"],
+            "parent_brain_uid": parent["brain_uid"],
+            "ancestors_sha256": _seal_hash({"parent_brain_uid": parent["brain_uid"],
+                                            "parent_identity_sha256": parent.get("identity_sha256"),
+                                            "parent_ancestors_sha256": p_lin.get("ancestors_sha256")})}
+
+
 def register_brain(brains_root, artefact_rel: str, *, brain_type: str, brain_id: str,
-                   uid: str | None = None, now=time.time) -> dict:
-    """Register one existing artefact. Returns a 'registered' or 'rejected' result dict."""
+                   uid: str | None = None, now=time.time, parent_brain_uid: str | None = None,
+                   training_run_id: str | None = None, training_history: list | None = None) -> dict:
+    """Register one existing artefact. Returns a 'registered' or 'rejected' result dict.
+
+    `parent_brain_uid` and `training_run_id` are optional and additive (M-D resume): a parent must
+    already be registered and usable, and it is recorded in the child's lineage."""
     root = Path(brains_root)
     reg = BrainRegistry(root)
 
@@ -110,6 +128,12 @@ def register_brain(brains_root, artefact_rel: str, *, brain_type: str, brain_id:
         return _reject(RULE_BAD_INPUT, f"no verifier for brain type {brain_type!r}")
     if uid is not None and not (isinstance(uid, str) and UUID4_RE.match(uid)):
         return _reject(RULE_BAD_INPUT, "uid must be a UUIDv4")
+    if parent_brain_uid is not None and not (isinstance(parent_brain_uid, str)
+                                             and UUID4_RE.match(parent_brain_uid)):
+        return _reject(RULE_BAD_INPUT, "parent_brain_uid must be a UUIDv4")
+    if training_run_id is not None and not (isinstance(training_run_id, str)
+                                            and TRAINING_RUN_RE.match(training_run_id)):
+        return _reject(RULE_BAD_INPUT, "training_run_id must be 1-60 letters, digits, '_' or '-'")
     if not isinstance(artefact_rel, str):
         return _reject(RULE_BAD_INPUT, "artefact path must be a string")
     if brain_type == "ml_model" and not ML_ARTEFACT_RE.match(artefact_rel):
@@ -141,28 +165,14 @@ def register_brain(brains_root, artefact_rel: str, *, brain_type: str, brain_id:
     identity = _seal_hash({"brain_type": brain_type, "artefact_sha256": file_sha,
                            "contract_sha256": contract_sha})
     new_uid = uid or str(uuid.uuid4())
-
-    manifest = {
-        "format": MANIFEST_FORMAT_V2,
-        "brain_uid": new_uid,
-        "brain_id": brain_id,
-        "brain_type": brain_type,
-        "version": parts["version"],
-        "created_at": now(),
-        "registered_by": REGISTERED_BY,
-        "artefact": {"path": artefact_rel, "file_sha256": file_sha,
-                     "bytes": full.stat().st_size, "native_format": parts["native_format"]},
-        "identity_sha256": identity,
-        "contract_sha256": contract_sha,
-        "contract": parts["contract"],
-        "architecture": parts["architecture"],
-        "compatibility": {"profiles": []},          # declared by the owner later; never inferred
-        "training": {**parts["training"], "code_commit": None},
-        "lineage": {"lineage_id": None, "parent_brain_uid": None,
-                    "operation": parts["operation"], "recorded_run_parent": parts["recorded_run_parent"],
-                    "ancestors_sha256": None},
-    }
-    manifest["content_sha256"] = _seal_hash({k: v for k, v in manifest.items() if k != "content_sha256"})
+    training = {**parts["training"], "code_commit": None}
+    if training_run_id is not None:
+        training["training_run_id"] = training_run_id
+    if training_history is not None:
+        if not isinstance(training_history, list) or not all(isinstance(e, dict) for e in training_history):
+            return _reject(RULE_BAD_INPUT, "training_history must be a list of objects")
+        training["history"] = training_history
+    artefact_bytes = full.stat().st_size
 
     # 5. publish under the lock ---------------------------------------------------
     try:
@@ -175,6 +185,35 @@ def register_brain(brains_root, artefact_rel: str, *, brain_type: str, brain_id:
                                existing_brain_uid=dup.get("brain_uid"), identity_sha256=identity)
             if any(r.get("brain_id") == brain_id for r in records):
                 return _reject(RULE_BRAIN_ID_TAKEN, f"brain_id {brain_id!r} is already in use")
+            lineage = {"lineage_id": None, "parent_brain_uid": None,
+                       "operation": parts["operation"], "recorded_run_parent": parts["recorded_run_parent"],
+                       "ancestors_sha256": None}
+            if parent_brain_uid is not None:
+                parent = next((r for r in records if r.get("brain_uid") == parent_brain_uid), None)
+                if parent is None or parent.get("status") != STATUS_OK:
+                    return _reject(RULE_PARENT_MISSING,
+                                   f"parent brain {parent_brain_uid} is not registered and usable")
+                lineage = {**lineage, **_child_lineage(parent)}
+            manifest = {
+                "format": MANIFEST_FORMAT_V2,
+                "brain_uid": new_uid,
+                "brain_id": brain_id,
+                "brain_type": brain_type,
+                "version": parts["version"],
+                "created_at": now(),
+                "registered_by": REGISTERED_BY,
+                "artefact": {"path": artefact_rel, "file_sha256": file_sha,
+                             "bytes": artefact_bytes, "native_format": parts["native_format"]},
+                "identity_sha256": identity,
+                "contract_sha256": contract_sha,
+                "contract": parts["contract"],
+                "architecture": parts["architecture"],
+                "compatibility": {"profiles": []},          # declared by the owner later; never inferred
+                "training": training,
+                "lineage": lineage,
+            }
+            manifest["content_sha256"] = _seal_hash({k: v for k, v in manifest.items()
+                                                     if k != "content_sha256"})
             written = _publish(root, new_uid, manifest)
             if written is None:
                 return _reject(RULE_DUPLICATE_UID, f"a manifest for uid {new_uid} already exists")
