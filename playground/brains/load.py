@@ -111,4 +111,5 @@ def load_brain(brains_root, brain_uid, *, env=None) -> dict:
             "artefact_path": manifest["artefact"]["path"], "artefact_full": str(full),
             "source_artefact_sha256": manifest["artefact"]["file_sha256"],
             "lineage": manifest.get("lineage"), "training": manifest.get("training"),
+            "compatibility": manifest.get("compatibility"),
             "architecture": manifest.get("architecture"), "native": native}

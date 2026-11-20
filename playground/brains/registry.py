@@ -74,7 +74,7 @@ ML_ARTEFACT_RE = re.compile(r"^ml/models/[A-Za-z0-9_\-]{1,40}/[A-Za-z0-9_\-]{1,4
 
 _METADATA_KEYS = ("version", "created_at", "lineage", "format", "contract", "compatibility",
                   "training_history", "evaluations", "brain_uid", "identity_sha256",
-                  "contract_sha256", "registered_by")
+                  "contract_sha256", "registered_by", "imported_from")
 UUID4_RE = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
 
 

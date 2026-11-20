@@ -16,7 +16,9 @@ write `index.json`. See docs/PROJECT_REVIEW_2026-11-20.md.
 from .lock import RegistryLock, RegistryLockError  # noqa: F401
 from .writer import register_brain  # noqa: F401
 from .load import load_brain  # noqa: F401
-from .resume import resume_rl_brain  # noqa: F401
+from .resume import resume_rl_brain, continue_fork_rl_brain  # noqa: F401
+from .transfer_fork import transfer_rl_brain  # noqa: F401
+from .aipg import export_brain, import_brain  # noqa: F401
 from .registry import (  # noqa: F401
     BrainRegistry,
     default_root,

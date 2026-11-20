@@ -24,6 +24,7 @@ import uuid
 from pathlib import Path
 
 from .lock import RegistryLock, RegistryLockError
+from .profiles import ProfileError, validate_profiles
 from .registry import (BRAIN_ID_RE, ML_ARTEFACT_RE, MANIFEST_FORMAT_V2, STATUS_OK, UUID4_RE,
                        BrainRegistry, _Invalid, _VERIFIERS, _file_sha256, _safe_artefact_path,
                        _seal_hash)
@@ -113,7 +114,9 @@ def _child_lineage(parent: dict) -> dict:
 
 def register_brain(brains_root, artefact_rel: str, *, brain_type: str, brain_id: str,
                    uid: str | None = None, now=time.time, parent_brain_uid: str | None = None,
-                   training_run_id: str | None = None, training_history: list | None = None) -> dict:
+                   training_run_id: str | None = None, training_history: list | None = None,
+                   lineage_id: str | None = None, training_transfer: dict | None = None,
+                   compatibility_profiles: list | None = None) -> dict:
     """Register one existing artefact. Returns a 'registered' or 'rejected' result dict.
 
     `parent_brain_uid` and `training_run_id` are optional and additive (M-D resume): a parent must
@@ -131,6 +134,12 @@ def register_brain(brains_root, artefact_rel: str, *, brain_type: str, brain_id:
     if parent_brain_uid is not None and not (isinstance(parent_brain_uid, str)
                                              and UUID4_RE.match(parent_brain_uid)):
         return _reject(RULE_BAD_INPUT, "parent_brain_uid must be a UUIDv4")
+    if lineage_id is not None and not (isinstance(lineage_id, str) and UUID4_RE.match(lineage_id)):
+        return _reject(RULE_BAD_INPUT, "lineage_id must be a UUIDv4")
+    try:
+        declared_profiles = validate_profiles(compatibility_profiles)
+    except ProfileError as exc:
+        return _reject(exc.rule, exc.message)
     if training_run_id is not None and not (isinstance(training_run_id, str)
                                             and TRAINING_RUN_RE.match(training_run_id)):
         return _reject(RULE_BAD_INPUT, "training_run_id must be 1-60 letters, digits, '_' or '-'")
@@ -172,6 +181,10 @@ def register_brain(brains_root, artefact_rel: str, *, brain_type: str, brain_id:
         if not isinstance(training_history, list) or not all(isinstance(e, dict) for e in training_history):
             return _reject(RULE_BAD_INPUT, "training_history must be a list of objects")
         training["history"] = training_history
+    if training_transfer is not None:
+        if not isinstance(training_transfer, dict):
+            return _reject(RULE_BAD_INPUT, "training_transfer must be an object")
+        training["transfer"] = training_transfer
     artefact_bytes = full.stat().st_size
 
     # 5. publish under the lock ---------------------------------------------------
@@ -194,6 +207,8 @@ def register_brain(brains_root, artefact_rel: str, *, brain_type: str, brain_id:
                     return _reject(RULE_PARENT_MISSING,
                                    f"parent brain {parent_brain_uid} is not registered and usable")
                 lineage = {**lineage, **_child_lineage(parent)}
+            if lineage_id is not None:                   # a new lineage (continue-fork), not inherited
+                lineage = {**lineage, "lineage_id": lineage_id}
             manifest = {
                 "format": MANIFEST_FORMAT_V2,
                 "brain_uid": new_uid,
@@ -208,9 +223,10 @@ def register_brain(brains_root, artefact_rel: str, *, brain_type: str, brain_id:
                 "contract_sha256": contract_sha,
                 "contract": parts["contract"],
                 "architecture": parts["architecture"],
-                "compatibility": {"profiles": []},          # declared by the owner later; never inferred
+                "compatibility": {"profiles": declared_profiles},   # declared at registration; never inferred
                 "training": training,
                 "lineage": lineage,
+                "evaluations": [],                          # design §1.8: a new brain starts with none
             }
             manifest["content_sha256"] = _seal_hash({k: v for k, v in manifest.items()
                                                      if k != "content_sha256"})
@@ -223,6 +239,7 @@ def register_brain(brains_root, artefact_rel: str, *, brain_type: str, brain_id:
 
     return {"status": "registered", "brain_uid": new_uid, "brain_id": brain_id,
             "brain_type": brain_type, "identity_sha256": identity, "contract_sha256": contract_sha,
+            "lineage_id": lineage["lineage_id"],
             "written": written, "index_brain_count": len(index["brains"])}
 
 
