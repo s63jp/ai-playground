@@ -27,6 +27,16 @@ from playground.rl_live.rest_playback import register_rl_playback_routes
 
 REPO = Path(__file__).resolve().parents[1]
 CKPT = REPO / "experiments" / "rl" / "b3_run1" / "ckpt_final.json"
+REAL_PLAYBACK = REPO / "experiments" / "rl_playback"
+
+
+def _tree_snapshot(root: Path):
+    """Names, sizes and mtimes of everything under root ('absent' if missing).
+    Used to prove a test never created or modified the real playback dir."""
+    if not root.exists():
+        return "absent"
+    return sorted((p.relative_to(root).as_posix(), p.stat().st_size,
+                   p.stat().st_mtime_ns) for p in root.rglob("*"))
 
 
 @pytest.fixture
@@ -55,6 +65,19 @@ def test_default_frame_hz_is_30(tmp_path):
     client = TestClient(app)
     assert client.get("/api/rl_playback/status").json()[
         "server"]["bus"]["frame_hz"] == 30.0
+
+
+def test_playback_root_is_derived_from_the_live_root(tmp_path):
+    """Playback run dirs follow the live output root (beside it), so a
+    temporary live root never resolves to the real experiments/rl_playback,
+    while the default live root still resolves to exactly that directory.
+    Tests the internal resolver directly; the public API is unchanged.
+    Needs no checkpoint, so it runs on every tree."""
+    from playground.rl_live.rest_playback import resolve_playback_root
+    assert resolve_playback_root(tmp_path / "runs") == tmp_path / "rl_playback"
+    assert resolve_playback_root(tmp_path / "runs") != REAL_PLAYBACK
+    assert resolve_playback_root(REPO / "experiments" / "rl_live") == REAL_PLAYBACK
+    assert not (tmp_path / "rl_playback").exists()   # resolving creates nothing
 
 
 def test_spec_404_until_started(pb):
@@ -137,8 +160,10 @@ def test_real_playback_streams_spec_and_frames_through_the_mount(need_ckpt,
     """A real PlaybackSession started through /api/rl_playback/start delivers
     the rig spec and live frames over /stream, and /status reports the playback
     config. Migrates the sidecar's early-subscriber SSE + status-shape tests
-    onto the dashboard mount (writes land under the gitignored
-    experiments/rl_playback)."""
+    onto the dashboard mount. The live output root is tmp_path/runs, so the
+    playback run dir must land under tmp_path (never the real
+    experiments/rl_playback, which this test asserts is left untouched)."""
+    before = _tree_snapshot(REAL_PLAYBACK)
     app = FastAPI()
     register_rl_playback_routes(app, {"rl_live": {}},
                                 out_root=tmp_path / "runs", frame_hz=10_000)
@@ -167,3 +192,8 @@ def test_real_playback_streams_spec_and_frames_through_the_mount(need_ckpt,
         client.post("/api/rl_playback/stop")
     assert seen_spec, "no spec event over the playback mount"
     assert seen_frame, "a subscriber of a running playback session got no frames"
+    run_dir = Path(client.get("/api/rl_playback/status").json()["session"]["run_dir"])
+    assert run_dir.resolve().is_relative_to(tmp_path.resolve()), run_dir
+    assert run_dir.resolve().parent == (tmp_path / "rl_playback").resolve(), run_dir
+    assert _tree_snapshot(REAL_PLAYBACK) == before, \
+        "real experiments/rl_playback was created or modified by this test"

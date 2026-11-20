@@ -385,10 +385,11 @@ def test_rig_seam_restored_and_default_rig_untouched_after_stop(
 
 
 # ------------------------------------------------- the read-only guarantees
-def test_deterministic_same_seed_replays_identically(need_ckpt):
+def test_deterministic_same_seed_replays_identically(need_ckpt, tmp_path):
     """Race-free proof of the deterministic replay identity: two full
     episodes of the SAME seed under the mean action reproduce the identical
-    trajectory (same rig, same loader, THE deterministic convention)."""
+    trajectory (same rig, same loader, THE deterministic convention). The rig
+    copy is written under tmp_path, never the real experiments/rl_playback."""
     import torch
     torch.set_num_threads(1)
     from playground.config import load_config
@@ -397,8 +398,8 @@ def test_deterministic_same_seed_replays_identically(need_ckpt):
     from playground.rl.checkpoint import load_checkpoint
     from playground.rl_live import playback as pb
 
-    rig = pb.extract_b3_rig_xml(REPO / "experiments" / "rl_playback"
-                                / "_pytest_rig")
+    rig = pb.extract_b3_rig_xml(tmp_path / "_pytest_rig")
+    assert Path(rig["path"]).resolve().is_relative_to(tmp_path.resolve()), rig["path"]
     from playground.world import spec as world_spec
     prev = str(world_spec.HUMANOID_ASSET_PATH)
     world_spec.HUMANOID_ASSET_PATH = rig["path"]
