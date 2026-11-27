@@ -65,6 +65,20 @@ async function loadLadder() {
       ['#', 'Stage', 'Status', 'Gate', 'Blocker / reason'],
       c.stages.map((s) => [s.order, s.name, s.status, s.gate || 'none', s.blocker || s.reason || '']),
     )]);
+    if (c.phase_b) {
+      const pb = c.phase_b;
+      const ready = pb.pb0_readiness.items.filter((i) => i.status === 'ready').length;
+      el('studio-ladder').append(
+        line(`Phase B (${pb.ladder}). PB0 measurement readiness: ${ready}/${pb.pb0_readiness.items.length} criteria ready.`, 'muted small'),
+        line(pb.note, 'muted small'),
+        table(
+          ['Gate', 'Stage', 'Status', 'Prerequisites', 'Blocked until'],
+          pb.gates.map((g) => [g.gate_id + (g.terminal ? ' (terminal)' : ''), g.stage,
+            g.reserved ? 'reserved' : g.ui_text, g.prerequisites.join(', ') || '-',
+            g.blocked_until.join(', ') || '-']),
+        ),
+      );
+    }
   } catch (e) {
     fill(el('studio-ladder'), [line(`Ladder unavailable: ${e.message}`, 'error')]);
   }
