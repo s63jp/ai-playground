@@ -84,7 +84,7 @@ def build_session_trainer(env, curriculum, *, name: str, seed: int,
 
 
 def build_session_env(env_cfg_overrides: dict | None = None, *,
-                      limb_stage_id: str | None = None):
+                      limb_stage_id: str | None = None, ladder_id: str | None = None):
     """Construct LocoEnv + bound Curriculum.
 
     Default: the B3/B4 walking ladder (standing stage applied), unchanged.
@@ -101,6 +101,12 @@ def build_session_env(env_cfg_overrides: dict | None = None, *,
     rl = dict(cfg.get("rl") or {})
     rl.update(dict(env_cfg_overrides or {}))
     env = LocoEnv(cfg={"agent_body": {"type": "humanoid"}, **rl})
+    if ladder_id:
+        # Phase A: the ladder the continuation policy accepted, resolved explicitly (never guessed)
+        from playground.rl.continuation_policy import resolve_ladder
+        cur = Curriculum(env, stages=list(resolve_ladder(ladder_id).stages))
+        cur.select(0)
+        return env, cur
     if limb_stage_id:
         from playground.rl.curriculum import m7_s1_limb_ladder
         cur = Curriculum(env, stages=m7_s1_limb_ladder(limb_stage_id))
@@ -183,8 +189,10 @@ def run_s1_evaluation(root, *, experiment, checkpoint="ckpt_final.json",
 def save_session_checkpoint(path, *, trainer, curriculum, seed: int,
                             name: str, total_steps: int,
                             stage_budgets: dict | None,
-                            ppo_cfg_dict: dict | None) -> dict:
-    """Write a training checkpoint through THE checkpoint module (B3)."""
+                            ppo_cfg_dict: dict | None,
+                            ladder_id: str | None = None) -> dict:
+    """Write a training checkpoint through THE checkpoint module (B3), with its curriculum identity
+    (Phase A: a checkpoint without one is refused by the writer)."""
     try:
         from playground.rl.checkpoint import save_checkpoint
     except ImportError as e:
@@ -192,6 +200,13 @@ def save_session_checkpoint(path, *, trainer, curriculum, seed: int,
             "playground/rl/checkpoint.py is not present on this tree — "
             "checkpoint saving becomes available when the B3 commit lands"
         ) from e
+    from playground.rl.continuation_policy import (
+        gate_evidence_from_trainer,
+        identity_for_curriculum,
+    )
+
+    identity = (identity_for_curriculum(ladder_id, curriculum, gate_evidence_from_trainer(trainer))
+                if ladder_id and curriculum is not None else None)
     return save_checkpoint(
         path,
         actor=trainer.actor, critic=trainer.critic,
@@ -205,4 +220,6 @@ def save_session_checkpoint(path, *, trainer, curriculum, seed: int,
                                     "stage_id": curriculum.stage.id}
                                    if curriculum is not None else {}),
                     "training_steps": trainer.total_valid_steps,
-                    "origin": "rl_live sidecar"})
+                    "stage_ladder": ladder_id,
+                    "origin": "rl_live sidecar"},
+        curriculum_identity=identity)

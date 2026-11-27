@@ -61,6 +61,10 @@
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="2.4"/><path d="M12 5.4V3M12 21v-2.4M6.7 6.7 5.2 5.2m13.6 1.5-1.5 1.5M6.7 17.3l-1.5 1.5m13.6-1.5-1.5-1.5" stroke-linecap="round"/><path d="M8 12a4 4 0 0 1 8 0" stroke-linecap="round"/></svg>
         <span>Live neural training</span>
       </button>
+      <button type="button" data-tab="brains">
+        <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><rect x="4" y="4" width="16" height="6" rx="2"/><rect x="4" y="14" width="16" height="6" rx="2"/><path d="M12 10v4"/></svg>
+        <span>Brains</span>
+      </button>
       <button type="button" data-tab="playback">
         <svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M10 9l5 3-5 3z" fill="currentColor"/></svg>
         <span>Checkpoint playback</span>
@@ -463,6 +467,104 @@
       <div class="muted small">Read-only tail of the other session's training run — this page never writes it.</div>
     </div>
   </div>
+  <div class="card" id="studio-card">
+    <h3>Learning state <span class="muted small">read-only · server-side verdicts only</span></h3>
+    <div id="studio-safety" class="muted small">loading launch gate…</div>
+    <h3 style="margin-top:10px">Capability ladder (C1–C6)</h3>
+    <div id="studio-ladder" class="muted small">loading…</div>
+    <h3 style="margin-top:10px">Registered brains</h3>
+    <div id="studio-brains" class="muted small">loading…</div>
+    <h3 style="margin-top:10px">Capability-gate log</h3>
+    <div class="form-row">
+      <label>Run folder <input type="text" id="studio-run" placeholder="live_20261120_000759" style="width:240px"></label>
+      <button type="button" id="studio-run-go" class="btn">Show gate log</button>
+    </div>
+    <div id="studio-gates" class="muted small"></div>
+  </div>
+</section>
+
+<section id="tab-brains" class="tab">
+  <div class="bar"><span class="muted small">Brain management over the existing lifecycle. Every action is validated on the server; refusals show the rule that stopped them. Resume and fork default to a dry run that writes nothing.</span></div>
+  <div class="cols2">
+    <div class="card">
+      <h3>Registered brains <span class="muted small" id="brains-count"></span></h3>
+      <div class="form-row">
+        <label>Search <input type="text" id="brains-q" placeholder="brain id or uid" style="width:180px"></label>
+        <label>Type <select id="brains-type"><option value="">all</option><option value="rl_checkpoint">rl_checkpoint</option><option value="ml_model">ml_model</option></select></label>
+        <button type="button" id="brains-refresh" class="btn">Refresh</button>
+      </div>
+      <div id="brains-list" class="muted small">loading…</div>
+      <h3 style="margin-top:12px">Import a package</h3>
+      <div class="form-row">
+        <input type="file" id="brains-import-file" accept=".aipg">
+        <button type="button" id="brains-import-go" class="btn">Import .aipg</button>
+      </div>
+      <div id="brains-import-result" class="small"></div>
+      <h3 style="margin-top:12px">Register a saved artefact</h3>
+      <div class="form-row">
+        <label>Artefact path <input type="text" id="brains-reg-path" placeholder="rl/run/ckpt_final.json" style="width:240px"></label>
+      </div>
+      <div class="form-row">
+        <label>Brain id <input type="text" id="brains-reg-id" placeholder="my_brain" style="width:140px"></label>
+        <label>Type <select id="brains-reg-type"><option value="rl_checkpoint">rl_checkpoint</option><option value="ml_model">ml_model</option></select></label>
+        <label>Parent uid <input type="text" id="brains-reg-parent" placeholder="optional" style="width:240px"></label>
+        <button type="button" id="brains-reg-go" class="btn">Register</button>
+      </div>
+      <div id="brains-reg-result" class="small"></div>
+    </div>
+    <div class="card" id="brains-detail-card">
+      <h3>Brain details <span class="muted small" id="brains-detail-note">select a brain</span></h3>
+      <div id="brains-detail" class="muted small"></div>
+      <div class="form-row" id="brains-actions" hidden>
+        <button type="button" id="brains-load" class="btn">Load and verify</button>
+        <label><input type="checkbox" id="brains-resumable"> include optimiser state (resumable)</label>
+        <button type="button" id="brains-export" class="btn">Export .aipg</button>
+      </div>
+      <div id="brains-action-result" class="small"></div>
+      <h3 style="margin-top:12px">Continue from this brain</h3>
+      <div class="form-row">
+        <label>New brain id <input type="text" id="brains-new-id" placeholder="next_brain" style="width:140px"></label>
+        <label>Output folder <input type="text" id="brains-out" placeholder="absolute path under experiments" style="width:280px"></label>
+      </div>
+      <div class="form-row">
+        <label>Additional steps <input type="number" id="brains-steps" value="100000" min="0" step="1000" style="width:120px"></label>
+        <label>Target agent <input type="text" id="brains-target" value="humanoid" style="width:110px"></label>
+      </div>
+      <div class="form-row">
+        <button type="button" id="brains-plan-resume" class="btn">Plan resume</button>
+        <button type="button" id="brains-plan-fork" class="btn">Plan fork</button>
+        <button type="button" id="brains-plan-transfer" class="btn">Assess transfer</button>
+      </div>
+      <div class="form-row">
+        <label>Type the brain id to confirm a real run <input type="text" id="brains-confirm" style="width:140px"></label>
+        <button type="button" id="brains-run-resume" class="btn danger" disabled>Run resume</button>
+        <button type="button" id="brains-run-fork" class="btn danger" disabled>Run fork</button>
+      </div>
+      <div id="brains-continue-result" class="small"></div>
+      <h3 style="margin-top:12px">Lineage</h3>
+      <div id="brains-lineage" class="muted small"></div>
+      <h3 style="margin-top:12px">Checkpoint history</h3>
+      <div id="brains-history" class="muted small"></div>
+      <h3 style="margin-top:12px">Compatibility profiles</h3>
+      <div id="brains-profiles" class="muted small"></div>
+      <h3 style="margin-top:12px">Evaluations <span class="muted small">(read and compare only; nothing is recorded here)</span></h3>
+      <div id="brains-evals" class="muted small">select a brain</div>
+      <div id="brains-eval-detail" class="small"></div>
+      <div class="form-row">
+        <label>Metrics <input type="text" id="brains-eval-metrics" placeholder="name:higher,other:lower" style="width:260px"></label>
+        <label>Tolerance <input type="number" id="brains-eval-tol" value="0" min="0" step="any" style="width:90px"></label>
+        <button type="button" id="brains-eval-regress" class="btn">Regression vs parent</button>
+      </div>
+      <div class="form-row">
+        <label>Compare with baseline <input type="text" id="brains-eval-baseline" placeholder="baseline name" style="width:180px"></label>
+        <button type="button" id="brains-eval-baseline-go" class="btn">Show baseline records</button>
+        <button type="button" id="brains-eval-baseline-cmp" class="btn">Compare with baseline</button>
+      </div>
+      <div id="brains-eval-result" class="small"></div>
+      <h3 style="margin-top:12px">Retention evidence</h3>
+      <div id="brains-retention" class="muted small"></div>
+    </div>
+  </div>
 </section>
 
 <section id="tab-playback" class="tab">
@@ -540,5 +642,7 @@
 <script type="module" src="/static/js/impact_fx.js"></script>
 <script type="module" src="/static/js/player.js"></script>
 <script type="module" src="/static/js/rl_live_tab.js?v=7"></script>
+<script type="module" src="/static/js/studio_panel.js?v=1"></script>
+<script type="module" src="/static/js/brains_panel.js?v=1"></script>
 </body>
 </html>

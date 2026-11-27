@@ -68,6 +68,12 @@ def create_app(cfg: dict | None = None, db: Database | None = None) -> FastAPI:
     # live training.
     from ..rl_live.rest_playback import register_rl_playback_routes
     register_rl_playback_routes(app, cfg)
+    # Studio read surface: brains, evaluations, the C1-C6 ladder and the gate decision log (read-only).
+    from .studio_api import register_studio_routes
+    register_studio_routes(app, cfg)
+    # Brain management (Stage 2): the existing lifecycle behind validated routes.
+    from .brains_api import register_brain_routes
+    register_brain_routes(app, cfg)
 
     def mem(agent_id: str) -> MemoryStore:
         known = set(agent_ids(cfg)) | {p.name for p in memory_root(cfg).iterdir() if p.is_dir()}
@@ -435,11 +441,18 @@ def create_app(cfg: dict | None = None, db: Database | None = None) -> FastAPI:
     @app.get("/api/rl/curriculum")
     def rl_curriculum():
         from ..rl.curriculum import Curriculum
+        from ..rl.progression_report import build_report
         snap = Curriculum().snapshot()
+        report = build_report()
         return {"stages": snap["stages"],
-                "note": "Stage application goes through LocoEnv.set_phase "
-                        "(non-cumulative). Reserved stages (env_ready=false) "
-                        "raise on advance until their env-side hooks land."}
+                "stages_ladder": "walking",
+                "ladders": report["ladders"],
+                "guard": report["guard"],
+                "note": "Read-only. 'stages' is the walking/environment ladder only. Each ladder reports "
+                        "environment_configured, evaluation_available, gate_passed, retention_holding, "
+                        "mastered and progression_permitted separately; environment readiness is not mastery. "
+                        "Stage application goes through LocoEnv.set_phase (non-cumulative). Reserved stages "
+                        "(env_ready=false) raise on advance until their env-side hooks land."}
 
     @app.post("/api/rl/probe")
     def rl_probe(body: dict = Body(default={})):

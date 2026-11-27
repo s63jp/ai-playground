@@ -26,7 +26,7 @@ from fastapi.testclient import TestClient
 from playground.rl_live.rest_playback import register_rl_playback_routes
 
 REPO = Path(__file__).resolve().parents[1]
-CKPT = REPO / "experiments" / "rl" / "b3_run1" / "ckpt_final.json"
+CKPT = REPO / "baselines" / "b3_run1" / "ckpt_final.json"   # Phase A: read-only, protected baselines
 REAL_PLAYBACK = REPO / "experiments" / "rl_playback"
 
 
@@ -164,14 +164,22 @@ def test_real_playback_streams_spec_and_frames_through_the_mount(need_ckpt,
     playback run dir must land under tmp_path (never the real
     experiments/rl_playback, which this test asserts is left untouched)."""
     before = _tree_snapshot(REAL_PLAYBACK)
+    # Phase A: the B3 checkpoint now lives in baselines/, which the playback mount's training roots do not
+    # include (production rule unchanged). The test plays a byte-identical COPY placed inside its own live
+    # root; the baseline itself is only read.
+    played = tmp_path / "runs" / "b3_run1_copy" / "ckpt_final.json"
+    played.parent.mkdir(parents=True)
+    original = CKPT.read_bytes()                      # read-only access to the baseline
+    played.write_bytes(original)
+    assert played.read_bytes() == original
     app = FastAPI()
     register_rl_playback_routes(app, {"rl_live": {}},
                                 out_root=tmp_path / "runs", frame_hz=10_000)
     client = TestClient(app)
     res = client.post("/api/rl_playback/start", json={
-        "path": str(CKPT), "stage": "sustained",
+        "path": str(played), "stage": "sustained",
         "inference": "deterministic", "speed": 10.0}).json()
-    assert res["ok"] is True
+    assert res["ok"] is True, res
     st = client.get("/api/rl_playback/status").json()["session"]
     assert st["is_playback"] is True
     assert st["config"]["inference"] == "deterministic"

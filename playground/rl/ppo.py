@@ -68,6 +68,8 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
+from .rehearsal import RehearsalError, RehearsalSchedule
+
 # Algorithmic constants, mirrored by the `rl.ppo` config block (config value
 # wins, constant is the fallback — the B2 convention for the rl: block).
 PPO_HYPER_DEFAULTS = {
@@ -680,6 +682,15 @@ def aggregate_summaries(summaries) -> dict:
 
 
 # ==================================================================== trainer
+def _metric_delta(now: dict | None, established: dict | None) -> dict:
+    """Per-metric difference (re-check minus the established record) over the keys both carry.
+    Recorded for audit only: the pass/fail decision is the sealed gate verdict, never this delta."""
+    now, established = dict(now or {}), dict(established or {})
+    return {k: float(now[k]) - float(established[k])
+            for k in sorted(set(now) & set(established))
+            if isinstance(now[k], (int, float)) and isinstance(established[k], (int, float))}
+
+
 class PPOTrainer:
     """The training lifecycle: start fresh / resume, run, stop safely,
     report per iteration, checkpoint via the caller's hook.
@@ -697,7 +708,23 @@ class PPOTrainer:
     def __init__(self, env, actor: TanhGaussianActor, critic: Critic,
                  cfg: PPOConfig, *, seed: int = 0, total_steps: int = 1_000_000,
                  stage_budgets: dict | None = None, curriculum=None,
-                 on_iteration=None, should_stop=None):
+                 on_iteration=None, should_stop=None,
+                 gate=None, gate_recheck_steps: int = 0, rehearsal_every: int = 0):
+        # Central progression guard. Every launch path (CLI, Python API, live dashboard session,
+        # resume and fork) constructs the trainer, so refusing here cannot be bypassed by a caller.
+        from . import capability_gates as _cg
+        _refusal = _cg.locomotion_refusal(
+            curriculum.stages if curriculum is not None else None)
+        if _refusal is not None:
+            raise PPOError(f"locomotion training refused: {_refusal}")
+        # Phase A backstop (rl/continuation_policy.py): no budget-only progression. An ungated trainer may
+        # not advance through more than one environment-ready stage unless the ladder is a registered
+        # test-only ladder that declares no gates. Entry points refuse earlier, before any side effect.
+        from . import continuation_policy as _cp
+        _budget_refusal = _cp.trainer_refusal(
+            curriculum.stages if curriculum is not None else None, gated=gate is not None)
+        if _budget_refusal is not None:
+            raise PPOError(_budget_refusal)
         self.env = env
         self.actor = actor
         self.critic = critic
@@ -712,6 +739,25 @@ class PPOTrainer:
         self.curriculum = curriculum
         self.on_iteration = on_iteration
         self.should_stop = should_stop
+        # Capability gate (rl/gated_training.py). None = the budget-only behaviour, unchanged.
+        # When set, a stage advances ONLY when gate(stage_id) reports passed=True; a failed
+        # check holds the stage and the next check waits gate_recheck_steps more decisions.
+        if gate is not None and int(gate_recheck_steps) < 1:
+            raise ValueError("a gated trainer needs gate_recheck_steps >= 1")
+        if gate is not None and curriculum is None:
+            raise PPOError("a gated trainer needs a curriculum: the gate decides stage transitions")
+        self.gate = gate
+        self.gate_recheck_steps = int(gate_recheck_steps)
+        self.gate_events: list = []        # every gate result this session, passes and failures
+        self.retention_events: list = []   # every retention re-check this session (kept or not)
+        self._next_gate_at = 0
+        # Cumulative learning (rl/rehearsal.py). The mastered record holds one entry per stage that
+        # PASSED its gate AND its retention check, in curriculum order. Rehearsal needs a gate, because
+        # the mastered set comes only from gate passes.
+        if rehearsal_every and gate is None:
+            raise PPOError("rehearsal needs a capability gate: mastered stages come only from gate passes")
+        self.rehearsal = RehearsalSchedule(rehearsal_every)
+        self._mastered: list = []          # [{stage_id, protocol_sha256, metrics}] in pass order
         self.total_valid_steps = 0
         self.iteration = 0
         self.episode_counter = [0]
@@ -721,6 +767,8 @@ class PPOTrainer:
 
     # ------------------------------------------------------------ stage flow
     def _maybe_advance_stage(self):
+        if self.gate is not None and self.curriculum is not None:
+            return self._gated_advance()
         if not self.stage_budgets or self.curriculum is None:
             return None
         sid = self.curriculum.stage.id
@@ -735,9 +783,109 @@ class PPOTrainer:
         self._stage_steps = 0
         return stages[target_idx].id
 
+    def _gated_advance(self):
+        """Capability-gated transition. Advancement needs a PASSED held-out gate result.
+
+        Fail-closed: a gated stage with no decision budget is refused (no blind progression),
+        and an exception from the gate propagates (it never counts as a pass)."""
+        sid = self.curriculum.stage.id
+        stages = self.curriculum.stages
+        target_idx = self.curriculum.index + 1
+        if target_idx >= len(stages) or not stages[target_idx].env_ready:
+            return None                                # final stage: nothing to gate into
+        budget = self.stage_budgets.get(sid)
+        if budget is None:
+            raise PPOError(f"gated stage {sid!r} has no decision budget: refusing to gate blind")
+        if self._stage_steps < int(budget) or self._stage_steps < self._next_gate_at:
+            return None
+        result = self.gate(sid)                        # held-out deterministic evaluation
+        if not isinstance(result, dict) or "passed" not in result:
+            raise PPOError("gate must return a dict with a 'passed' key")
+        self.gate_events.append(result)
+        if result.get("passed") is not True:
+            self._next_gate_at = self._stage_steps + self.gate_recheck_steps
+            return None                                # failed evaluation: hold this stage
+        if not self._retention_holds():
+            # The stage passed, but a mastered stage no longer does. Hold here; rehearsal now
+            # revisits the forgotten stage while this one keeps training. Re-checked later.
+            self._next_gate_at = self._stage_steps + self.gate_recheck_steps
+            return None
+        self._mastered.append({"stage_id": sid, "protocol_sha256": result.get("protocol_sha256"),
+                               "metrics": dict(result.get("metrics") or {})})
+        self.curriculum.advance()                      # documented explicit transition
+        self._stage_steps = 0
+        self._next_gate_at = 0
+        return stages[target_idx].id
+
+    def _retention_holds(self) -> bool:
+        """True only when EVERY mastered stage still passes its gate under the protocol it was mastered
+        under. A protocol change makes the comparison invalid, so it counts as a failure. Each check is
+        kept in retention_events, pass or fail, with its deltas against the established record."""
+        if not self._mastered:
+            return True
+        retain = getattr(self.gate, "retain", None)
+        if retain is None:
+            raise PPOError("the gate has no retention check: refusing to advance over mastered stages "
+                           "without re-checking them")
+        ids = [m["stage_id"] for m in self._mastered]
+        results = retain(ids)
+        if not isinstance(results, list) or len(results) != len(ids):
+            raise PPOError("the retention check must return one result per mastered stage")
+        all_ok = True
+        for rec, res in zip(self._mastered, results):
+            if not isinstance(res, dict) or res.get("stage_id") != rec["stage_id"]:
+                raise PPOError(f"retention result does not name the mastered stage {rec['stage_id']!r}")
+            same_protocol = res.get("protocol_sha256") == rec["protocol_sha256"]
+            ok = bool(same_protocol and res.get("passed") is True)
+            all_ok = all_ok and ok
+            self.retention_events.append({
+                "stage_id": rec["stage_id"], "passed": ok, "protocol_matches": same_protocol,
+                "training_steps": res.get("training_steps"), "metrics": res.get("metrics"),
+                "established_metrics": rec["metrics"],
+                "delta": _metric_delta(res.get("metrics"), rec["metrics"])})
+        return all_ok
+
+    def _check_retention_state(self) -> None:
+        """Fail closed: the mastered record must be exactly the stages the curriculum has passed.
+        A resumed checkpoint without that record (or with a mismatch) is refused, never trained on."""
+        if self.gate is None or self.curriculum is None:
+            return
+        expected = [s.id for s in self.curriculum.stages[:self.curriculum.index]]
+        recorded = [m["stage_id"] for m in self._mastered]
+        if recorded != expected:
+            raise PPOError(f"mastered record {recorded} does not match the curriculum position "
+                           f"{expected}: refusing to train over an unverified retention state")
+
+    def _phase_of(self, stage_id: str) -> dict:
+        for s in self.curriculum.stages:
+            if s.id == stage_id:
+                return s.phase
+        raise PPOError(f"no stage {stage_id!r} to rehearse")
+
+    def _rehearsal_stage(self):
+        """The mastered stage to rehearse on this rollout, or None for an ordinary rollout."""
+        if self.gate is None or not self.rehearsal.enabled:
+            return None
+        return self.rehearsal.choose(self.iteration, [m["stage_id"] for m in self._mastered],
+                                     self.curriculum.stage.id)
+
+    def _collect_rehearsal(self, stage_id: str):
+        """One ordinary PPO rollout under a mastered stage's own phase (its reward, command schedule and
+        assist). The env is restored to the current stage's phase even if the rollout raises."""
+        phase = self._phase_of(stage_id)
+        self.env.set_phase(dict(phase))
+        try:
+            buf = collect_rollout(self.env, self.actor, self.critic, self.cfg.rollout_steps,
+                                  self.seed, self.episode_counter)
+        finally:
+            self.env.set_phase(dict(self.curriculum.stage.phase))
+        self.rehearsal.record(len(buf))
+        return buf
+
     # ------------------------------------------------------------ main loop
     def train(self) -> dict:
         import time
+        self._check_retention_state()
         t_start = time.perf_counter()
         while self.total_valid_steps < self.total_steps:
             if self.should_stop is not None and self.should_stop():
@@ -745,13 +893,20 @@ class PPOTrainer:
                         "total_valid_steps": self.total_valid_steps,
                         "iteration": self.iteration}
             t0 = time.perf_counter()
-            buf = collect_rollout(self.env, self.actor, self.critic,
-                                  self.cfg.rollout_steps, self.seed,
-                                  self.episode_counter)
+            rehearse = self._rehearsal_stage()
+            if rehearse is None:
+                buf = collect_rollout(self.env, self.actor, self.critic,
+                                      self.cfg.rollout_steps, self.seed,
+                                      self.episode_counter)
+            else:
+                buf = self._collect_rehearsal(rehearse)
             steps = len(buf)
             roll = aggregate_summaries(buf.episode_summaries)
             self.total_valid_steps += steps
-            self._stage_steps += steps
+            if rehearse is None:
+                # rehearsal steps train the policy and count toward the run's total, but never toward
+                # the current stage's decision budget: that budget measures the new capability alone
+                self._stage_steps += steps
             self.iteration += 1
             try:
                 metrics = ppo_update(self.actor, self.critic, buf, self.cfg,
@@ -770,6 +925,8 @@ class PPOTrainer:
                     "stopping training (data pipeline is broken, not the policy)")
             wall = time.perf_counter() - t0
             self.faulted_windows_total += int(roll.get("faulted_windows") or 0)
+            n_gate_before = len(self.gate_events)
+            n_retention_before = len(self.retention_events)
             new_stage = self._maybe_advance_stage()
             rec = {
                 "iteration": self.iteration,
@@ -786,6 +943,12 @@ class PPOTrainer:
             }
             rec.update({k: v for k, v in metrics.items() if k != "rejected"})
             rec.update({f"roll_{k}": v for k, v in roll.items()})
+            rec["rehearsal_stage"] = rehearse
+            rec["mastered"] = [m["stage_id"] for m in self._mastered] if self.gate is not None else None
+            if len(self.gate_events) > n_gate_before:
+                rec["gate"] = self.gate_events[-1]
+            if len(self.retention_events) > n_retention_before:
+                rec["retention"] = self.retention_events[n_retention_before:]
             if self.on_iteration is not None:
                 self.on_iteration(rec)
         return {"stopped": False, "total_valid_steps": self.total_valid_steps,
@@ -799,6 +962,10 @@ class PPOTrainer:
                 "total_valid_steps": self.total_valid_steps,
                 "iteration": self.iteration,
                 "_stage_steps": self._stage_steps,
+                "_next_gate_at": self._next_gate_at,
+                "_mastered": [dict(m) for m in self._mastered],
+                "_rehearsal": {**self.rehearsal.config(), **self.rehearsal.state()},
+                "_gated": self.gate is not None,   # lineage guard: a gated run must never continue ungated
                 "faulted_windows_total": self.faulted_windows_total}
 
     def load_rng_state(self, st: dict) -> None:
@@ -809,5 +976,14 @@ class PPOTrainer:
         self.total_valid_steps = int(st.get("total_valid_steps", 0))
         self.iteration = int(st.get("iteration", 0))
         self._stage_steps = int(st.get("_stage_steps", 0))
+        self._next_gate_at = int(st.get("_next_gate_at", 0))   # absent in pre-gate checkpoints
+        # Absent in pre-retention checkpoints: an empty record then fails _check_retention_state at
+        # the next train() for any resumed index > 0, so such a checkpoint cannot continue a gated run.
+        self._mastered = [dict(m) for m in st.get("_mastered", [])]
+        rh = st.get("_rehearsal")
+        try:
+            self.rehearsal.load_state(rh or {}, saved_config=rh)
+        except RehearsalError as exc:
+            raise PPOError(str(exc)) from exc
         self.faulted_windows_total = int(st.get("faulted_windows_total", 0))
 

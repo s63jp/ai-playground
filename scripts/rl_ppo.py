@@ -95,6 +95,29 @@ def _resolve_operation(a) -> tuple:
     return op, Path(a.fork_from)
 
 
+def _out_path(cfg, a) -> Path:
+    """The run folder path WITHOUT creating it. Phase A: nothing is created before the continuation
+    policy (playground/rl/continuation_policy.py) and every input check have accepted the run."""
+    if a.out:
+        return Path(a.out)
+    root = Path(cfg.get("rl", {}).get("ppo_run", {}).get("out_root") or (ROOT / "experiments" / "rl"))
+    return root / a.name
+
+
+def _source_meta(path) -> tuple:
+    """Read-only: the source checkpoint's (meta, trainer state) without loading weights."""
+    try:
+        body = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise PPOError(f"cannot read the source checkpoint {path}: {exc}") from exc
+    return body.get("meta") or {}, body.get("rng") or {}
+
+
+def _policy_refuse(decision) -> None:
+    if not decision.accepted:
+        raise PPOError(f"{decision.rule}: {decision.message}")
+
+
 def _parse_stage_budgets(s: str | None):
     if not s:
         return None
@@ -156,26 +179,25 @@ def cmd_train(a):
     torch.set_num_threads(1)     # tiny MLPs: thread pool overhead dominates
     torch.manual_seed(seed)
 
-    env, cur = _make_env_and_curriculum(cfg)
+    env = LocoEnv(cfg={"agent_body": {"type": "humanoid"}, **(_rl_cfg(cfg) or {})})
     op, fork_from = _resolve_operation(a)
-    if getattr(a, "stages", None):
-        from playground.rl.curriculum import (STAGE_LADDERS,
-                                              m7_s1_launch_block_reason)
-        if a.stages not in STAGE_LADDERS:
-            raise PPOError(f"unknown --stages {a.stages!r}: allowed "
-                           f"{sorted(STAGE_LADDERS)}")
-        if a.stages == "m7_s1":
-            reason = m7_s1_launch_block_reason()
-            if reason:
-                raise PPOError(f"M7-1a limb ladder blocked: {reason}")
-        run_ladder = a.stages
-        cur = Curriculum(env, stages=STAGE_LADDERS[run_ladder])
-        cur.select(0)
-    else:
-        run_ladder = "default"
-    out = Path(a.out) if a.out else _run_dir(cfg, a.name)
-    out.mkdir(parents=True, exist_ok=True)
-    fork_record = None
+
+    # ---- Phase A: every check runs BEFORE any folder or file is created ------------------------
+    from playground.rl import continuation_policy as policy
+    stages_arg = getattr(a, "stages", None)
+    if stages_arg:
+        from playground.rl.curriculum import STAGE_LADDERS
+        if stages_arg not in STAGE_LADDERS and stages_arg not in policy.TEST_LADDERS:
+            raise PPOError(f"unknown --stages {stages_arg!r}: allowed {sorted(STAGE_LADDERS)}")
+    source_path = Path(a.resume) if op == "resume" else fork_from
+    src_meta, src_state = _source_meta(source_path) if source_path is not None else (None, None)
+    decision = policy.decide("cli", op,
+                         ladder_id=(stages_arg or policy.WALKING) if op == "fresh" else stages_arg,
+                         source_meta=src_meta, source_trainer_state=src_state)
+    _policy_refuse(decision)
+    ladder = decision.ladder
+    run_ladder = ladder.id
+    out = _out_path(cfg, a)
     if op == "resume":
         # continues the SAME run: the out dir must be the parent's
         parent_dir = Path(a.resume).resolve().parent
@@ -195,6 +217,19 @@ def cmd_train(a):
             raise PPOError(
                 f"the fork target {out} already holds a run (progress.jsonl "
                 "exists): forking would mix lineages — refuse")
+    gated_run = run_ladder == policy.M7_S1
+    if gated_run:
+        from playground.rl.gated_training import gated_stage_ids
+        missing = [s for s in gated_stage_ids(ladder.stages) if (stage_budgets or {}).get(s) is None]
+        if missing:
+            raise PPOError(f"the gated S1 ladder needs --stage-budget for {missing}: "
+                           "refusing to progress without a budget")
+    rehearse_every = getattr(a, "rehearse_every", None)   # absent on namespaces built without the flag
+    if not gated_run and rehearse_every:
+        raise PPOError("--rehearse-every applies to the gated S1 ladder (--stages m7_s1) only")
+
+    fork_record = None
+    if op in FORK_OPS:
         parent_sha = parent_sha256(fork_from)
         if op == "transfer_fork":
             tk = surgery_transfer(fork_from, _contract_fingerprint_of(env),
@@ -224,7 +259,6 @@ def cmd_train(a):
             meta_steps = 0
             if total_steps <= meta_steps:
                 total_steps = meta_steps + ppo_cfg.rollout_steps
-            cur = Curriculum(env)   # the child lineage starts at stage 0
         else:
             ck = load_checkpoint(fork_from, env=env)
             actor, critic = ck["actor"], ck["critic"]
@@ -260,25 +294,62 @@ def cmd_train(a):
     if fork_record is not None:
         run_meta["run_parent"] = fork_record
 
+    # Every check has passed: only now does the run create anything on disk.
+    out.mkdir(parents=True, exist_ok=True)
+    cur = Curriculum(env, stages=list(ladder.stages))
+    cur.select(decision.start_index)       # resume: the identity's stage; fresh/forks: stage 0
+
+    # Capability gating: the S1 limb ladder advances ONLY on a passed held-out S1 evaluation. The policy
+    # refuses every other production multi-stage ladder (no budget-only progression).
+    gate = None
+    gate_registrar = None
+    if gated_run:
+        from playground.rl.gated_training import CapabilityGate, GateRegistrar
+        if a.register and op == "fresh":
+            from playground.config import resolve_path
+            gate_registrar = GateRegistrar(resolve_path(cfg, cfg["database"]).parent,
+                                           brain_prefix=a.register, run_name=a.name)
+        (out / "gates").mkdir(parents=True, exist_ok=True)
+
+        def _gate_checkpoint(stage_id, steps):
+            cp = save_checkpoint(
+                out / "gates" / f"gate_{stage_id}_{steps:09d}.json", actor=actor, critic=critic,
+                optimizer_actor=trainer.opt_a, optimizer_critic=trainer.opt_c, env=env,
+                cfg_dict=ppo_cfg.as_dict(), seed=seed, trainer_state=trainer.rng_state(),
+                extra_meta={"stage": stage_id, "operation": op, "run": a.name,
+                            "training_steps": steps, "origin": "gated S1 evaluation",
+                            "stage_ladder": run_ladder,
+                            "curriculum": {"index": cur.index, "stage_id": cur.stage.id}},
+                curriculum_identity=policy.make_identity(
+                    ladder, cur.index, policy.gate_evidence_from_trainer(trainer)))
+            return {"path": cp["path"], "content_sha256": cp["content_sha256"]}
+
+        gate = CapabilityGate(out, actor=actor, training_steps=lambda: trainer.total_valid_steps,
+                              iteration=lambda: trainer.iteration, checkpointer=_gate_checkpoint,
+                              recorder=gate_registrar)
+
+    # Cumulative learning: the gated S1 ladder rehearses mastered stages on a fixed cadence (default
+    # rl/rehearsal.py DEFAULT_REHEARSE_EVERY; 0 disables). Other ladders have no gate and no rehearsal.
+    from playground.rl.rehearsal import DEFAULT_REHEARSE_EVERY
+    # (a --rehearse-every on an ungated ladder was refused above, before anything was created)
+    if gate is not None:
+        rehearsal_every = (DEFAULT_REHEARSE_EVERY if rehearse_every is None else int(rehearse_every))
+    else:
+        rehearsal_every = 0
     trainer = PPOTrainer(env, actor, critic, ppo_cfg, seed=seed,
                          total_steps=total_steps, stage_budgets=stage_budgets,
-                         curriculum=cur)
+                         curriculum=cur, gate=gate,
+                         gate_recheck_steps=(int(a.gate_recheck) if gate is not None else 0),
+                         rehearsal_every=rehearsal_every)
     if op in ("resume", "continue_fork") and (a.resume or op == "continue_fork"):
-        # restore optimiser + rng + counters + CURRICULUM STAGE for exact
-        # continuation (the loader verifies the contract fingerprint;
-        # curriculum select() re-applies the saved stage phase, which is the
-        # documented non-cumulative rewrite — a semantically exact no-op)
+        # restore optimiser + rng + counters for exact continuation (the loader verifies the contract
+        # fingerprint). The CURRICULUM STAGE was already selected from the source's verified curriculum
+        # identity (the policy checked its ladder version and stage index/id before anything ran).
         trainer.opt_a = ck["optimizer_actor"]
         trainer.opt_c = ck["optimizer_critic"]
         trainer.load_rng_state(trainer_state)
-        saved_cur = ck["meta"].get("curriculum") or {}
-        if "index" in saved_cur:
-            cur.select(int(saved_cur["index"]))
-            print(f"  curriculum restored to stage '{cur.stage.id}' "
-                  f"(index {cur.index})", flush=True)
-        else:
-            print("  WARNING: checkpoint carries no curriculum record; "
-                  "training resumes from stage 0 (standing)", flush=True)
+        print(f"  curriculum restored to stage '{cur.stage.id}' (index {cur.index}) "
+              f"on ladder {run_ladder!r}", flush=True)
 
     progress_path = out / "progress.jsonl"
     pf = progress_path.open("a", encoding="utf-8")
@@ -290,6 +361,7 @@ def cmd_train(a):
                  "operation": op,
                  "run_total_steps": total_steps,
                  "run": a.name,
+                 "stage_ladder": run_ladder,   # which curriculum this checkpoint belongs to
                  "curriculum": {"index": cur.index,
                                 "stage_id": cur.stage.id},
                  "training_steps": trainer.total_valid_steps}
@@ -309,7 +381,9 @@ def cmd_train(a):
                              optimizer_critic=trainer.opt_c, env=env,
                              cfg_dict=ppo_cfg.as_dict(), seed=seed,
                              trainer_state=trainer.rng_state(),
-                             extra_meta=extra)
+                             extra_meta=extra,
+                             curriculum_identity=policy.make_identity(
+                                 ladder, cur.index, policy.gate_evidence_from_trainer(trainer)))
         print(f"  checkpoint: {cp['path']} ({cp['bytes']} bytes)", flush=True)
         return cp
 
@@ -347,8 +421,31 @@ def cmd_train(a):
         "final_checkpoint": final["path"],
         "faulted_windows_total": trainer.faulted_windows_total,
         "rollout_rejections": trainer.rollout_rejections,
+        # every gate evaluation, pass or fail (full verdicts are in gate_log.jsonl)
+        "gate_events": ([{"stage_id": r["stage_id"], "passed": r["passed"],
+                          "training_steps": r["training_steps"],
+                          "protocol_sha256": r["protocol_sha256"],
+                          "checkpoint": (r.get("checkpoint") or {}).get("path"),
+                          "brain_uid": r.get("brain_uid")} for r in trainer.gate_events]
+                        if gate is not None else None),
+        # retention re-checks of mastered stages (full verdicts are in gate_log.jsonl, kind 'retention')
+        "retention_events": (trainer.retention_events if gate is not None else None),
+        "mastered": ([m["stage_id"] for m in trainer._mastered] if gate is not None else None),
+        "rehearsal": ({**trainer.rehearsal.config(), **trainer.rehearsal.state()}
+                      if gate is not None else None),
     }, indent=2), encoding="utf-8")
     print(json.dumps({**summary, "wall_s": round(wall, 1)}, indent=2), flush=True)
+    if getattr(a, "register", None):
+        # M-D: opt-in, after the checkpoint is saved. A refusal never changes the saved file.
+        from playground.brains.hook import register_saved_rl_run
+        from playground.config import resolve_path
+        exp_root = resolve_path(cfg, cfg["database"]).parent
+        reg = register_saved_rl_run(exp_root, final["path"], brain_id=a.register,
+                                    training_run_id=a.name, training_steps=int(trainer.total_valid_steps),
+                                    operation=op,
+                                    parent_brain_uid=(gate_registrar.parent if gate_registrar else None))
+        print(f"  registration: {reg.get('status')} {reg.get('brain_uid', reg.get('rule', ''))}",
+              flush=True)
 
 
 # ----------------------------------------------------------------------- eval
@@ -489,6 +586,16 @@ def main(argv=None):
                         "is given, fresh otherwise (the tag is recorded in "
                         "every checkpoint + the run metadata)")
     t.add_argument("--out", default=None)
+    t.add_argument("--gate-recheck", dest="gate_recheck", type=int, default=100_000,
+                   help="gated S1 ladder only: decisions to wait before re-evaluating a stage after "
+                        "a FAILED held-out evaluation (default 100000)")
+    t.add_argument("--rehearse-every", dest="rehearse_every", type=int, default=None,
+                   help="gated S1 ladder only: every N rollouts, one rollout is run under a previously "
+                        "MASTERED stage's own phase (rehearsal, genuine PPO on the same actor). 0 disables. "
+                        "Default: rl/rehearsal.py DEFAULT_REHEARSE_EVERY")
+    t.add_argument("--register", default=None, metavar="BRAIN_ID",
+                   help="M-D: after a FRESH run saves its final checkpoint, register it in the brain "
+                        "registry under this brain id (opt-in; never overwrites an existing brain)")
     t.add_argument("--hidden", default=None,
                    help="comma-separated actor/critic trunk widths for this "
                         "run (e.g. 256,256); default: rl.ppo.hidden from the "

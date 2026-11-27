@@ -15,6 +15,9 @@ from playground.ml.registry import _hash as seal
 from playground.rl.checkpoint import save_checkpoint
 from playground.rl.ppo import Critic, PPOConfig, TanhGaussianActor
 from test_brain_load import ROLL, _env, make_ml, make_rl
+from _curriculum_testing import identity
+
+pytestmark = pytest.mark.usefixtures("test_only_ladder")   # Phase A: explicit test-only ladder
 
 MANIFEST = "manifest.json"
 PAYLOAD = "payload/ckpt.json"
@@ -35,7 +38,7 @@ def make_plain_rl(exp, env, *, run, name, seed):
     path = exp / "rl" / run / name
     path.parent.mkdir(parents=True, exist_ok=True)
     save_checkpoint(path, actor=actor, critic=critic, env=env, cfg_dict=cfg.as_dict(), seed=seed,
-                    extra_meta={"run": run, "training_steps": 0})
+                    extra_meta={"run": run, "training_steps": 0}, curriculum_identity=identity())
     return path
 
 

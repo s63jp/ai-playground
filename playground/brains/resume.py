@@ -49,7 +49,40 @@ RULE_CONTRACT = "R_CONTRACT"
 
 CHECKPOINT_NAME = "ckpt_resumed.json"
 REPO_ROOT = Path(__file__).resolve().parents[2]
-PROTECTED_BASELINES = REPO_ROOT / "baselines"
+BASELINES_DIR_NAME = "baselines"          # protected: out_dir must not sit inside it
+PROTECTED_BASELINES = REPO_ROOT / BASELINES_DIR_NAME
+
+RULE_GATED_LINEAGE = "R_GATED_LINEAGE"
+GATED_ORIGIN = "gated S1 evaluation"      # origin tag written by scripts/rl_ppo.py gate checkpoints
+S1_STAGE_PREFIX = "m7_s1"                 # the S1 limb ladder's stage ids
+
+
+def gated_lineage_reason(meta: dict | None, trainer_state: dict | None) -> str | None:
+    """Why a checkpoint's lineage must not be resumed or forked by the shared lifecycle, or None.
+
+    Gate, curriculum and retention state live in the trainer state (`trainer_state`, the checkpoint's
+    `rng` section) and in the checkpoint metadata. The lifecycle does not run the capability-gated
+    trainer, so continuing any such lineage would silently drop its gates and mastered record.
+    Every gate-related field is checked, because a checkpoint saved before any stage passed carries
+    no mastered record, only the `_gated` flag. Pre-flag checkpoints are caught by the other fields.
+    """
+    meta = meta or {}
+    st = trainer_state or {}
+    stage = (meta.get("curriculum") or {}).get("stage_id")
+    for value in (stage, meta.get("stage")):
+        if isinstance(value, str) and value.startswith(S1_STAGE_PREFIX):
+            return f"the source is an S1 limb lineage (stage {value})"
+    if meta.get("origin") == GATED_ORIGIN:
+        return "the source is a capability-gated checkpoint"
+    if st.get("_gated") is True:
+        return "the source was trained with a capability gate"
+    if st.get("_mastered"):
+        return "the source records mastered stages (retention state)"
+    if int(st.get("_next_gate_at") or 0) > 0:
+        return "the source has a pending capability-gate decision"
+    if int((st.get("_rehearsal") or {}).get("every") or 0) > 0:
+        return "the source was trained with rehearsal of mastered stages"
+    return None
 
 
 def _refused(rule: str, message: str, **extra) -> dict:
@@ -91,37 +124,54 @@ def _check_output_folder(out_dir: Path, root: Path, source_dir: Path) -> str | N
     return None
 
 
-def _continue_rl(brains_root, brain_uid, *, env, out_dir, additional_steps: int, new_brain_id: str,
-                 stage_budgets, fork: bool, fork_seed) -> dict:
-    import torch
+def preflight_continue(brains_root, brain_uid, *, env, out_dir, additional_steps: int, new_brain_id: str,
+                       fork: bool, fork_seed=None) -> dict:
+    """Every check a resume / continue-fork makes BEFORE it trains or writes, and nothing else.
 
-    from ..rl.checkpoint import apply_rng, save_checkpoint
-    from ..rl.curriculum import Curriculum
-    from ..rl.ppo import PPOTrainer
+    The real call (`_continue_rl`) runs exactly this first, so an "accepted" preflight (the dashboard's
+    dry run) means the real operation passes the same checks: input validation, the verified source load
+    against the live environment, the Phase A continuation policy, the training-run identity, and the
+    output-folder rules. Returns {"status": "accepted", ...}, a refusal, or a zero-step source reference.
+    Writes nothing."""
+    result, _ = _preflight(brains_root, brain_uid, env=env, out_dir=out_dir, additional_steps=additional_steps,
+                           new_brain_id=new_brain_id, fork=fork, fork_seed=fork_seed)
+    return result
+
+
+def _preflight(brains_root, brain_uid, *, env, out_dir, additional_steps, new_brain_id, fork, fork_seed):
+    """(public result, private context or None). Context is returned only when the request is accepted."""
+    from ..rl.continuation_policy import decide
 
     root = Path(brains_root)
     operation = "continue_fork" if fork else "resume"
     unsupported = RULE_UNSUPPORTED_FOR_FORK if fork else RULE_UNSUPPORTED_FOR_RESUME
-    if not isinstance(additional_steps, int) or additional_steps < 0 or (additional_steps == 0 and not fork):
+    if not isinstance(additional_steps, int) or isinstance(additional_steps, bool) or additional_steps < 0 \
+            or (additional_steps == 0 and not fork):
         return _refused(RULE_BAD_INPUT, "additional_steps must be a positive integer"
-                        + ("" if not fork else " (zero is allowed only for a continue-fork source reference)"))
+                        + ("" if not fork else " (zero is allowed only for a continue-fork source reference)")), None
     if not isinstance(new_brain_id, str) or not BRAIN_ID_RE.match(new_brain_id):
-        return _refused(RULE_BAD_INPUT, "new_brain_id must be 1-60 letters, digits, '_' or '-'")
+        return _refused(RULE_BAD_INPUT, "new_brain_id must be 1-60 letters, digits, '_' or '-'"), None
     if env is None:
-        return _refused(RULE_BAD_INPUT, "continuing needs the live environment the run will train in")
+        return _refused(RULE_BAD_INPUT, "continuing needs the live environment the run will train in"), None
 
     # 1. the source must load, through the native checks, against the live environment -----------
     src = load_brain(root, brain_uid, env=env)
     if src["status"] != "loaded":
-        return src
+        return src, None
     if src["brain_type"] != "rl_checkpoint":
         return _refused(unsupported,
-                        "ML models have no supported training-resume or fork mechanism; they can be loaded only")
+                        "ML models have no supported training-resume or fork mechanism; they can be loaded only"), None
     source_path = Path(src["artefact_full"])
-    source_dir = source_path.parent
-    source_bytes_before = _file_sha(source_path)
-    parent_contract = src["contract_sha256"]
     training = src.get("training") or {}
+
+    # 1b. Phase A continuation policy (rl/continuation_policy.py): legacy sources, curriculum version and
+    #     stage mismatches, the S1 launch block, ladders that need capability gates (the lifecycle cannot
+    #     attach them), gated lineages and locomotion are all refused here, before any training, output
+    #     folder or write. The decision also fixes the ladder and start stage: nothing is guessed.
+    decision = decide("lifecycle", operation, source_meta=src["native"].get("meta"),
+                      source_trainer_state=src["native"].get("rng"))
+    if not decision.accepted:
+        return _refused(decision.rule, decision.message, policy=decision.as_dict()), None
 
     # 2. identity of the continuation -------------------------------------------------------------
     if fork:
@@ -131,7 +181,7 @@ def _continue_rl(brains_root, brain_uid, *, env, out_dir, additional_steps: int,
     else:
         run_id = training.get("training_run_id") or training.get("run")
         if not isinstance(run_id, str) or not TRAINING_RUN_RE.match(run_id):
-            return _refused(RULE_NO_TRAINING_RUN, "the source records no training run id to continue")
+            return _refused(RULE_NO_TRAINING_RUN, "the source records no training run id to continue"), None
         lineage_id = None                                # inherited from the parent by the writer
         seed = None                                      # the source's own seed is used below
 
@@ -139,13 +189,42 @@ def _continue_rl(brains_root, brain_uid, *, env, out_dir, additional_steps: int,
     if fork and additional_steps == 0:
         return {"status": "source_reference", "brain_uid": brain_uid,
                 "identity_sha256": src["identity_sha256"], "written": [],
-                "message": "zero-step fork: the source brain is the starting point; no new brain"}
+                "message": "zero-step fork: the source brain is the starting point; no new brain"}, None
 
     # 4. the output folder --------------------------------------------------------------------------
     out_dir = Path(out_dir)
-    reason = _check_output_folder(out_dir, root, source_dir)
+    reason = _check_output_folder(out_dir, root, source_path.parent)
     if reason is not None:
-        return _refused(RULE_BAD_OUTPUT, reason)
+        return _refused(RULE_BAD_OUTPUT, reason), None
+
+    accepted = {"status": "accepted", "operation": operation, "brain_uid": brain_uid,
+                "brain_id": src.get("brain_id"), "new_brain_id": new_brain_id,
+                "additional_steps": additional_steps, "out_dir": str(out_dir),
+                "policy": decision.as_dict(), "written": []}
+    ctx = {"root": root, "src": src, "decision": decision, "source_path": source_path, "training": training,
+           "run_id": run_id, "lineage_id": lineage_id, "seed": seed, "out_dir": out_dir, "operation": operation}
+    return accepted, ctx
+
+
+def _continue_rl(brains_root, brain_uid, *, env, out_dir, additional_steps: int, new_brain_id: str,
+                 stage_budgets, fork: bool, fork_seed) -> dict:
+    import torch
+
+    from ..rl.checkpoint import apply_rng, save_checkpoint
+    from ..rl.continuation_policy import gate_evidence_from_trainer, make_identity
+    from ..rl.curriculum import Curriculum
+    from ..rl.ppo import PPOTrainer
+
+    # 0-4. the SAME preflight the dashboard dry run calls: nothing below runs unless it accepts --------
+    result, ctx = _preflight(brains_root, brain_uid, env=env, out_dir=out_dir, additional_steps=additional_steps,
+                             new_brain_id=new_brain_id, fork=fork, fork_seed=fork_seed)
+    if ctx is None:
+        return result
+    root, src, decision = ctx["root"], ctx["src"], ctx["decision"]
+    source_path, training, out_dir, operation = ctx["source_path"], ctx["training"], ctx["out_dir"], ctx["operation"]
+    run_id, lineage_id, seed = ctx["run_id"], ctx["lineage_id"], ctx["seed"]
+    source_bytes_before = _file_sha(source_path)
+    parent_contract = src["contract_sha256"]
 
     # 5. restore the source state ----------------------------------------------------------------
     ck = src["native"]
@@ -157,10 +236,11 @@ def _continue_rl(brains_root, brain_uid, *, env, out_dir, additional_steps: int,
     torch.manual_seed(seed)
     actor, critic = ck["actor"], ck["critic"]
     before = {k: v.detach().clone() for k, v in actor.state_dict().items()}
-    cur = Curriculum(env)
-    idx = (meta.get("curriculum") or {}).get("index")
-    if idx is not None:
-        cur.select(int(idx))
+    # The source's OWN verified curriculum identity decides the ladder and the stage (never a guess).
+    ladder = decision.ladder
+    ladder_id = ladder.id
+    cur = Curriculum(env, stages=list(ladder.stages))
+    cur.select(decision.start_index)
     trainer = PPOTrainer(env, actor, critic, cfg, seed=seed, total_steps=0,
                          stage_budgets=stage_budgets, curriculum=cur)
     if ck.get("optimizer_actor") is not None:
@@ -194,7 +274,9 @@ def _continue_rl(brains_root, brain_uid, *, env, out_dir, additional_steps: int,
                     "training_steps": int(trainer.total_valid_steps),
                     "stage": cur.stage.id,
                     "curriculum": {"index": cur.index, "stage_id": cur.stage.id},
-                    "origin": f"brains/M-D {operation}", "ppo_config_source": cfg_source})
+                    "stage_ladder": ladder_id,
+                    "origin": f"brains/M-D {operation}", "ppo_config_source": cfg_source},
+        curriculum_identity=make_identity(ladder, cur.index, gate_evidence_from_trainer(trainer)))
 
     # 9. the new file must keep the parent's contract ------------------------------------------
     new_body = json.loads(out_file.read_text(encoding="utf-8"))

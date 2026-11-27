@@ -439,6 +439,14 @@ class PlaybackSession:
             env = LocoEnv(cfg={"agent_body": {"type": "humanoid"}, "rl": rl})
             # Explicit phase: the named stage's phase, or the caller's dict
             # (tests). set_phase is the one non-cumulative appliance.
+            # The walking phase table is applied only to a checkpoint that belongs to the walking
+            # ladder. Any other curriculum (e.g. the M7 limb ladder) must name its phase explicitly.
+            from playground.rl.progression_report import WALKING, checkpoint_ladder
+            _ident = checkpoint_ladder(self._checkpoint_path)
+            if self._phase is None and _ident["ladder"] != WALKING:
+                raise RuntimeError(
+                    f"checkpoint curriculum is {_ident['ladder']!r} ({_ident['source']}); the walking "
+                    "phase table does not apply to it. Supply the phase explicitly.")
             phase = (dict(self._phase) if self._phase is not None
                      else dict(DEFAULT_STAGES[STAGES[self._stage]].phase))
             env.set_phase(dict(phase))

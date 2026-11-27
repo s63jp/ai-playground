@@ -10,6 +10,8 @@ from playground.brains.profiles import (ProfileError, check_profile, select_prof
 from playground.brains.transfer_fork import transfer_rl_brain
 
 from test_brain_load import _env, make_rl
+
+pytestmark = pytest.mark.usefixtures("test_only_ladder")   # Phase A: explicit test-only ladder
 from test_brain_transfer import TargetAgent, extended_fingerprint
 
 PROFILE = {"name": "prefix_v4", "accepts": "contract_prefix", "min_contract_version": 4,

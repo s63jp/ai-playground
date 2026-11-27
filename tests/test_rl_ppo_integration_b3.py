@@ -18,10 +18,17 @@ from playground.config import load_config
 from playground.rl import eval as rl_eval
 from playground.rl.checkpoint import (CheckpointError, load_checkpoint,
                                       save_checkpoint)
+from playground.rl.continuation_policy import resolve_ladder
 from playground.rl.curriculum import Curriculum
 from playground.rl.env import LocoEnv
 from playground.rl.ppo import (PPOConfig, PPOError, PPOTrainer,
                                TanhGaussianActor, Critic, collect_rollout)
+
+from _curriculum_testing import TWO_STAGE_LADDER_ID, identity
+
+# Phase A: budget-driven stage transitions are exercised on the explicitly requested TEST ladder only;
+# the production ladders refuse ungated (budget-only) progression.
+pytestmark = pytest.mark.usefixtures("test_two_stage_ladder")
 
 SMALL_CFG = {"rollout_steps": 384, "epochs": 2, "minibatch": 128, "gamma": 0.9,
              "gae_lambda": 0.9, "lr": 3e-4}
@@ -42,6 +49,8 @@ def _env():
 
 def _train_a_bit(env, actor, critic, iterations=3, curriculum=None,
                  stage_budgets=None, on_iteration=None):
+    if curriculum is None:   # the two-stage test ladder (production ladders refuse ungated training)
+        curriculum = Curriculum(env, stages=list(resolve_ladder(TWO_STAGE_LADDER_ID).stages))
     cfg = _small_ppo_cfg()
     trainer = PPOTrainer(env, actor, critic, cfg, seed=20261117,
                          total_steps=iterations * cfg.rollout_steps,
@@ -153,24 +162,25 @@ def test_trainer_advances_curriculum_explicitly():
     env = _env()
     actor = TanhGaussianActor(env.obs_dim, env.action_dim, seed=101)
     critic = Critic(env.obs_dim, seed=102)
-    cur = Curriculum(env)     # binds + applies standing
+    stages = resolve_ladder(TWO_STAGE_LADDER_ID).stages
+    cur = Curriculum(env, stages=list(stages))   # binds + applies standing (two-stage test ladder)
     recs = []
     cfg = _small_ppo_cfg()
     trainer = PPOTrainer(env, actor, critic, cfg, seed=1,
                          total_steps=2 * cfg.rollout_steps,
                          stage_budgets={"standing": cfg.rollout_steps,
-                                        "controlled": cfg.rollout_steps},
+                                        "test_hold": cfg.rollout_steps},
                          curriculum=cur, on_iteration=recs.append)
     trainer.train()
-    # explicit advances at the configured budgets: standing -> controlled
-    # (iteration 1), controlled -> sustained (iteration 2); each advance is a
-    # Curriculum.advance() whose set_phase rewrite is observable in the env
-    assert recs[0]["stage_transition_to"] == "controlled"
-    assert recs[0]["stage"] == "controlled"
-    assert recs[1]["stage_transition_to"] == "sustained"
-    assert recs[1]["stage"] == "sustained"
-    assert np.allclose(env.target_velocity, [0.0, 0.5, 0.0])
-    assert env.upright_assist == pytest.approx(0.0)
+    # explicit advance at the configured budget: standing -> test_hold (iteration 1); the advance is a
+    # Curriculum.advance() whose set_phase rewrite is observable in the env. test_hold is the final
+    # stage, so its budget never advances anything (iteration 2 holds there).
+    assert recs[0]["stage_transition_to"] == "test_hold"
+    assert recs[0]["stage"] == "test_hold"
+    assert recs[1]["stage_transition_to"] is None
+    assert recs[1]["stage"] == "test_hold"
+    assert env.upright_assist == pytest.approx(stages[1].phase["upright_assist"])
+    assert np.allclose(env.target_velocity, [0.0, 0.0, 0.0])   # test ladder: no locomotion target
 
 
 def test_checkpoint_roundtrip_on_real_contract(tmp_path):
@@ -184,7 +194,8 @@ def test_checkpoint_roundtrip_on_real_contract(tmp_path):
                          optimizer_actor=trainer.opt_a,
                          optimizer_critic=trainer.opt_c, env=env,
                          cfg_dict=trainer.cfg.as_dict(), seed=20261117,
-                         trainer_state=trainer.rng_state())
+                         trainer_state=trainer.rng_state(),
+                         curriculum_identity=identity(TWO_STAGE_LADDER_ID, trainer.curriculum.index))
     ck = load_checkpoint(tmp_path / "real.json", env=env)
     out = ck["actor"]
     # identical deterministic evaluation on the live env's actual observations
@@ -213,7 +224,7 @@ def test_checkpoint_rejects_foreign_contract(tmp_path):
     actor = TanhGaussianActor(env.obs_dim, env.action_dim, seed=120)
     critic = Critic(env.obs_dim, seed=121)
     save_checkpoint(tmp_path / "v2.json", actor=actor, critic=critic,
-                    env=env)
+                    env=env, curriculum_identity=identity(TWO_STAGE_LADDER_ID, 0))
     body = json.loads((tmp_path / "v2.json").read_text(encoding="utf-8"))
     body["meta"]["contract"]["contract_version"] = 2
     body["meta"]["contract"]["obs_dim"] = 40

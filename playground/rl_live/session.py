@@ -39,12 +39,14 @@ S1_STANDING_WARMUP = 20_000      # default standing warmup before the limb stage
 
 
 def _build_objectives() -> dict:
+    from playground.rl.continuation_policy import WALKING, live_ladder_id
     objs = {
         "walking": {
             "label": "Walking (standing → controlled → sustained)",
             "stage_budgets": dict(WALKING_STAGE_BUDGETS),
             "env_overrides": {},
             "s1": False, "limb_stage_id": None,
+            "ladder_id": WALKING,
         },
     }
     from playground.rl.curriculum import M7_S1_STAGES
@@ -54,11 +56,24 @@ def _build_objectives() -> dict:
             "stage_budgets": {"standing": S1_STANDING_WARMUP},
             "env_overrides": {},
             "s1": True, "limb_stage_id": s.id,
+            "ladder_id": live_ladder_id(s.id),
         }
     return objs
 
 
 OBJECTIVES = _build_objectives()
+
+
+def objective_status(objective_id: str) -> dict:
+    """Whether an objective can start right now, decided by the SAME continuation policy `start()` uses
+    (rl/continuation_policy.py). Blocked objectives report the rule code and the reason."""
+    from playground.rl.continuation_policy import decide
+    preset = OBJECTIVES.get(objective_id)
+    if preset is None:
+        return {"available": False, "rule": "unknown_objective", "reason": "no such objective"}
+    d = decide("live", "fresh", ladder_id=preset.get("ladder_id"))
+    return {"available": d.accepted, "rule": d.rule, "reason": None if d.accepted else d.message,
+            "ladder_id": preset.get("ladder_id"), "details": d.details}
 
 _ALLOWED_PPO_KEYS = ("lr", "ent_coef", "clip_eps", "gamma", "gae_lambda",
                      "rollout_steps", "epochs", "minibatch", "max_grad_norm", "hidden")
@@ -77,6 +92,7 @@ class SessionConfig:
     env_overrides: dict = field(default_factory=dict)
     limb_stage_id: str | None = None   # set for M7-1a S1 limb objectives
     s1: bool = False
+    ladder_id: str | None = None       # the curriculum ladder (Phase A continuation policy)
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -181,17 +197,6 @@ class LiveBrainSession:
             if preset is None:
                 return {"ok": False, "error": {"code": "unknown_objective",
                         "message": f"objectives available: {sorted(OBJECTIVES)}"}}
-            # M7-1a S1 limb objectives: enforce the recorded-calibration launch
-            # gate (satisfied by evidence, never bypassed) before any training.
-            if preset.get("s1"):
-                try:
-                    from playground.rl.curriculum import m7_s1_launch_block_reason
-                    reason = m7_s1_launch_block_reason()
-                except Exception as exc:
-                    reason = f"S1 launch gate check failed: {exc}"
-                if reason:
-                    return {"ok": False, "error": {"code": "s1_gate_blocked",
-                            "message": f"S1 limb training blocked: {reason}"}}
             try:
                 seed = int(seed) if seed is not None else 20261118
                 total_steps = int(total_steps) if total_steps is not None else 2_000_000
@@ -223,6 +228,14 @@ class LiveBrainSession:
             if "/" in name or "\\" in name or name in ("", ".", ".."):
                 return {"ok": False, "error": {"code": "invalid_config",
                         "message": "run name must be a plain folder name"}}
+            # Validation above runs first. Then the Phase A continuation policy (the S1 launch block,
+            # ladders that need capability gates, locomotion) decides, before any thread, folder or file
+            # exists. The trainer's own guards enforce the same rules again (defence in depth).
+            from playground.rl.continuation_policy import decide
+            decision = decide("live", "fresh", ladder_id=preset.get("ladder_id"))
+            if not decision.accepted:
+                return {"ok": False, "error": {"code": "policy_refused", "rule": decision.rule,
+                        "message": decision.message, "details": decision.details}}
             budgets = dict(preset["stage_budgets"])
             if stage_budgets:
                 try:
@@ -238,7 +251,8 @@ class LiveBrainSession:
                 ppo_overrides=overrides,
                 env_overrides=env_ov,
                 limb_stage_id=preset.get("limb_stage_id"),
-                s1=bool(preset.get("s1")))
+                s1=bool(preset.get("s1")),
+                ladder_id=decision.ladder.id)
             self._paused = False
             self._stopping = False
             self._error = None
@@ -305,7 +319,8 @@ class LiveBrainSession:
                                  curriculum=cur, seed=cfg.seed, name=cfg.name,
                                  total_steps=cfg.total_steps,
                                  stage_budgets=cfg.stage_budgets,
-                                 ppo_cfg_dict=bundle.get("ppo_cfg_dict"))
+                                 ppo_cfg_dict=bundle.get("ppo_cfg_dict"),
+                                 ladder_id=cfg.ladder_id)
         except Exception as exc:                      # saver may be unbindable
             return {"ok": False, "error": {"code": "save_failed",
                     "message": str(exc)}}
@@ -325,7 +340,8 @@ class LiveBrainSession:
         try:
             env, cur = build_session_env(
                 self.config.env_overrides,
-                limb_stage_id=self.config.limb_stage_id)
+                limb_stage_id=self.config.limb_stage_id,
+                ladder_id=self.config.ladder_id)
             tap = FrameTapEnv(env, sink=self._frame_sink or (lambda m: None))
             run_dir = self.root / self.config.name
             run_dir.mkdir(parents=True, exist_ok=True)
@@ -426,7 +442,8 @@ class LiveBrainSession:
                 curriculum=cur, seed=cfg.seed, name=cfg.name,
                 total_steps=cfg.total_steps,
                 stage_budgets=cfg.stage_budgets,
-                ppo_cfg_dict=bundle.get("ppo_cfg_dict"))
+                ppo_cfg_dict=bundle.get("ppo_cfg_dict"),
+                ladder_id=cfg.ladder_id)
         except Exception as exc:
             self._error = f"final checkpoint failed: {exc}"
             self._broadcast("status", self._status_payload())

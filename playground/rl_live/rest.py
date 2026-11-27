@@ -95,6 +95,7 @@ def register_rl_live_routes(app, cfg: dict | None = None, *,
     ERROR_CODES = {"busy": 409, "not_running": 409, "not_paused": 409,
                    "not_active": 409, "trainer_unavailable": 409,
                    "invalid_config": 400, "unknown_objective": 400,
+                   "policy_refused": 409,
                    "save_failed": 409, "nothing_to_save": 409,
                    "save_requires_paused": 409}
 
@@ -113,13 +114,26 @@ def register_rl_live_routes(app, cfg: dict | None = None, *,
 
     def objectives_payload() -> dict:
         from .interop import trainer_available
-        return {"objectives": [{"id": k, "label": v["label"],
-                                "stage_budgets": v["stage_budgets"],
-                                "s1": bool(v.get("s1")),
-                                "limb_stage_id": v.get("limb_stage_id"),
-                                "group": ("limb" if v.get("s1") else "locomotion"),
-                                "default": k == "walking"}
-                               for k, v in OBJECTIVES.items()],
+        from .session import objective_status
+        rows = []
+        for k, v in OBJECTIVES.items():
+            st = objective_status(k)     # the same continuation policy start() applies
+            rows.append({"id": k, "label": v["label"],
+                         "stage_budgets": v["stage_budgets"],
+                         "s1": bool(v.get("s1")),
+                         "limb_stage_id": v.get("limb_stage_id"),
+                         "ladder_id": v.get("ladder_id"),
+                         "group": ("limb" if v.get("s1") else "locomotion"),
+                         "available": st["available"],
+                         "blocked_rule": st["rule"],
+                         "blocked_reason": st["reason"]})
+        # The default is the first objective that can actually start; with none available there is
+        # no default, rather than an unusable one presented as usable.
+        first = next((r["id"] for r in rows if r["available"]), None)
+        for r in rows:
+            r["default"] = r["id"] == first
+        return {"objectives": rows,
+                "default_objective": first,
                 "stage_ladder": [{"index": i, "id": s.id, "name": s.name,
                                   "description": s.description,
                                   "env_ready": s.env_ready}
@@ -127,8 +141,10 @@ def register_rl_live_routes(app, cfg: dict | None = None, *,
                 "trainer_available": trainer_available(),
                 "note": "walking is the B3 ladder; the S1 objectives are the "
                         "M7-1a individual-limb-control stages (left/right arm, "
-                        "head, torso, left/right leg, all) gated by recorded "
-                        "calibration evidence"}
+                        "head, torso, left/right leg, all). Each objective's "
+                        "availability comes from the continuation policy that "
+                        "start() applies; blocked objectives carry the rule and "
+                        "reason"}
 
     # ------------------------------------------------------------- routes
     @app.get("/api/rl_live/status")

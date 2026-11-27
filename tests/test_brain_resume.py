@@ -10,6 +10,8 @@ from playground.rl.checkpoint import load_checkpoint
 
 from test_brain_load import _env, make_ml, make_rl
 
+pytestmark = pytest.mark.usefixtures("test_only_ladder")   # Phase A: explicit test-only ladder
+
 
 @pytest.fixture
 def exp(tmp_path):

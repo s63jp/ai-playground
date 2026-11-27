@@ -441,11 +441,25 @@ async function bootSnapshot() {
     OBJ = objs.objectives || [];
     const sel = $('live-objective');
     sel.innerHTML = '';
+    // Phase A: every objective carries its real availability from the server's continuation policy.
+    // Blocked objectives stay visible (with the rule and reason) but cannot be selected; with none
+    // available there is no default and Start is disabled.
+    if (!objs.default_objective) {
+      const ph = document.createElement('option');
+      ph.value = ''; ph.disabled = true; ph.selected = true;
+      ph.textContent = 'No objective can start (hover a blocked objective for its reason)';
+      sel.appendChild(ph);
+    }
     for (const o of OBJ) {
       const op = document.createElement('option');
-      op.value = o.id; op.textContent = o.label;
+      op.value = o.id;
+      op.textContent = o.available ? o.label : `${o.label} — blocked (${o.blocked_rule})`;
+      op.disabled = !o.available;
+      if (!o.available) op.title = o.blocked_reason || '';
+      if (o.id === objs.default_objective) op.selected = true;
       sel.appendChild(op);
     }
+    $('live-start').disabled = !objs.default_objective;
     onObjectiveChange();
     const spec = await fetch('/api/rl_live/spec').then(r => r.json());
     if (spec && spec.available !== false) buildScene(spec);

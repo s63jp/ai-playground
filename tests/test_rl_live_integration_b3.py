@@ -20,35 +20,15 @@ pytest.importorskip("playground.rl.ppo", reason="lands with the B3 commit")
 pytest.importorskip("playground.rl.checkpoint", reason="lands with the B3 commit")
 
 
-def test_real_short_session(tmp_path):
+def test_live_walking_session_is_refused_before_any_training(tmp_path):
+    """Walking is locomotion: the live session refuses it. Under the continuation
+    policy the live fresh route cannot attach a capability gate to every walking
+    transition, so R_GATES_REQUIRED wins in RULE_ORDER."""
     from playground.rl_live.session import LiveBrainSession
     s = LiveBrainSession(root=tmp_path / "rl_live")
     assert s._trainer_available
     r = s.start(name="smoke", seed=1234, total_steps=128,
-                ppo_overrides={"rollout_steps": 64, "epochs": 1,
-                               "minibatch": 32})
-    assert r["ok"] is True
-    t0 = time.time()
-    while s.state not in ("running", "paused") and time.time() - t0 < 120:
-        time.sleep(0.1)
-    assert s.state in ("running", "paused")     # real env + fresh policies built
-    st = s.status()["session"]
-    assert st["config"]["name"] == "smoke"
-    assert st["live_frames"] >= 0               # frames flow through the tap
-    s.stop()
-    t0 = time.time()
-    while s.state != "stopped" and time.time() - t0 < 180:
-        time.sleep(0.2)
-    assert s.state == "stopped"
-    run_dir = Path(s._run_dir)
-    prog = [json.loads(l)
-            for l in (run_dir / "progress.jsonl").read_text().splitlines()
-            if l.strip()]
-    assert prog and prog[0]["total_valid_steps"] == 64
-    ck = run_dir / "ckpt_final.json"
-    assert ck.exists()
-    body = json.loads(ck.read_text(encoding="utf-8"))
-    assert body["format"] == "rl_checkpoint/1"
-    assert body["meta"]["contract"]["obs_dim"] in (40, 43, 68)   # B2/B3/v4 obs
-    r = s.save(tag="manual")                    # save allowed once stopped
-    assert r["ok"] is True
+                ppo_overrides={"rollout_steps": 64, "epochs": 1, "minibatch": 32})
+    assert r["ok"] is False and r["error"]["code"] == "policy_refused"
+    assert r["error"]["rule"] == "R_GATES_REQUIRED"
+    assert s.state != "running"

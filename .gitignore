@@ -10,3 +10,4 @@ experiments/
 experiments_archive/
 backups/
 MUJOCO_LOG.TXT
+graphify-out/

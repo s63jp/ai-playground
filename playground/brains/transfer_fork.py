@@ -78,39 +78,56 @@ def assess_compatibility(source_contract: dict, target_fingerprint: dict) -> dic
             "act_parent": subset["act_parent"], "act_child": subset["act_child"]}
 
 
-def transfer_rl_brain(brains_root, brain_uid, *, target_env, target_agent: str, out_dir,
-                      new_brain_id: str, log_std_init: float = 0.0, profile: str | None = None) -> dict:
-    """`profile` names one of the SOURCE brain's declared compatibility profiles (design §1.6). With no
-    profile the transfer behaves exactly as before (the existing subset_check law alone)."""
-    from ..rl.checkpoint import _contract_fingerprint, save_checkpoint
-    from ..rl.transfer import surgery_transfer, TransferError
+def preflight_transfer(brains_root, brain_uid, *, target_env, target_agent: str, out_dir,
+                       new_brain_id: str, log_std_init: float = 0.0, profile: str | None = None) -> dict:
+    """Every check a transfer makes BEFORE it writes, and nothing else: inputs, the verified source load,
+    the Phase A continuation policy, compatibility, the named profile, the output folder and the in-memory
+    surgery with its round-trip proof. The real call runs exactly this first, so an "accepted" preflight
+    (the dashboard's dry run) means the transfer passes the same checks. Writes nothing."""
+    result, _ = _transfer_preflight(brains_root, brain_uid, target_env=target_env, target_agent=target_agent,
+                                    out_dir=out_dir, new_brain_id=new_brain_id, log_std_init=log_std_init,
+                                    profile=profile)
+    return result
+
+
+def _transfer_preflight(brains_root, brain_uid, *, target_env, target_agent, out_dir, new_brain_id,
+                        log_std_init, profile):
+    from ..rl.checkpoint import _contract_fingerprint
+    from ..rl.continuation_policy import decide
+    from ..rl.transfer import TransferError, surgery_transfer
 
     root = Path(brains_root)
     if target_env is None:
-        return _refused(RULE_BAD_INPUT, "a transfer needs the target agent's live environment")
+        return _refused(RULE_BAD_INPUT, "a transfer needs the target agent's live environment"), None
     if not isinstance(target_agent, str) or not AGENT_RE.match(target_agent):
-        return _refused(RULE_BAD_INPUT, "target_agent must be 1-60 letters, digits, '_' or '-'")
+        return _refused(RULE_BAD_INPUT, "target_agent must be 1-60 letters, digits, '_' or '-'"), None
     if not isinstance(new_brain_id, str) or not BRAIN_ID_RE.match(new_brain_id):
-        return _refused(RULE_BAD_INPUT, "new_brain_id must be 1-60 letters, digits, '_' or '-'")
+        return _refused(RULE_BAD_INPUT, "new_brain_id must be 1-60 letters, digits, '_' or '-'"), None
 
     # 1. the source: verified, loaded against ITS OWN contract (the target may differ) ----------
     src = load_brain(root, brain_uid)
     if src["status"] != "loaded":
-        return src
+        return src, None
     if src["brain_type"] != "rl_checkpoint":
         return _refused(RULE_UNSUPPORTED_TYPE,
-                        "only RL checkpoints have a transfer mechanism; ML models can be loaded only")
+                        "only RL checkpoints have a transfer mechanism; ML models can be loaded only"), None
     source_path = Path(src["artefact_full"])
-    source_dir = source_path.parent
-    source_bytes_before = _file_sha(source_path)
     source_body = json.loads(source_path.read_text(encoding="utf-8"))
     source_contract = source_body["meta"]["contract"]
+
+    # 1b. Phase A continuation policy: a transfer is a fork. Legacy sources, curriculum version and stage
+    #     mismatches, the S1 block, gate-requiring ladders, gated lineages and locomotion are refused here.
+    #     The child starts at stage 0 of the source's recorded ladder.
+    decision = decide("lifecycle", "transfer_fork", source_meta=source_body.get("meta"),
+                      source_trainer_state=source_body.get("rng"))
+    if not decision.accepted:
+        return _refused(decision.rule, decision.message, policy=decision.as_dict()), None
 
     # 2. compatibility, before anything is created ---------------------------------------------
     target_fp = _contract_fingerprint(target_env)
     compat = assess_compatibility(source_contract, target_fp)
     if compat["outcome"] != "prefix_subset":
-        return _refused(compat["rule"], compat["message"], compatibility=compat["outcome"])
+        return _refused(compat["rule"], compat["message"], compatibility=compat["outcome"]), None
 
     # 2b. a declared profile, if one was named: it can only add conditions to the law above ----
     profile_record = None
@@ -120,24 +137,54 @@ def transfer_rl_brain(brains_root, brain_uid, *, target_env, target_agent: str, 
             profile_record = check_profile(chosen, target_contract_version=int(target_fp["contract_version"]),
                                            target_agent=target_agent)
         except ProfileError as exc:
-            return _refused(exc.rule, exc.message, compatibility=compat["outcome"])
+            return _refused(exc.rule, exc.message, compatibility=compat["outcome"]), None
 
     # 3. the output folder ----------------------------------------------------------------------
     out_dir = Path(out_dir)
-    reason = _check_output_folder(out_dir, root, source_dir)
+    reason = _check_output_folder(out_dir, root, source_path.parent)
     if reason is not None:
-        return _refused(RULE_BAD_OUTPUT, reason)
+        return _refused(RULE_BAD_OUTPUT, reason), None
 
     # 4. the existing surgery, in memory (it refuses anything outside the prefix-subset law) ---
-    seed = int(source_body["meta"].get("seed", 0))
     try:
         result = surgery_transfer(source_path, target_fp, log_std_init=log_std_init)
     except TransferError as exc:
-        return _refused(RULE_TRANSFER_FAILED, str(exc), compatibility=compat["outcome"])
+        return _refused(RULE_TRANSFER_FAILED, str(exc), compatibility=compat["outcome"]), None
     proof = result["round_trip"]
     if not proof.get("passed"):
         return _refused(RULE_TRANSFER_FAILED, "the round-trip proof did not pass; nothing was written",
-                        round_trip=proof)
+                        round_trip=proof), None
+
+    accepted = {"status": "accepted", "operation": "transfer_fork", "brain_uid": brain_uid,
+                "new_brain_id": new_brain_id, "target_agent": target_agent, "out_dir": str(out_dir),
+                "assessment": compat, "profile": profile_record, "policy": decision.as_dict(),
+                "round_trip": proof, "written": []}
+    ctx = {"root": root, "src": src, "decision": decision, "source_path": source_path,
+           "source_body": source_body, "target_fp": target_fp, "compat": compat,
+           "profile_record": profile_record, "out_dir": out_dir, "surgery": result}
+    return accepted, ctx
+
+
+def transfer_rl_brain(brains_root, brain_uid, *, target_env, target_agent: str, out_dir,
+                      new_brain_id: str, log_std_init: float = 0.0, profile: str | None = None) -> dict:
+    """`profile` names one of the SOURCE brain's declared compatibility profiles (design §1.6). With no
+    profile the transfer behaves exactly as before (the existing subset_check law alone)."""
+    from ..rl.checkpoint import save_checkpoint
+    from ..rl.continuation_policy import make_identity
+    from ..rl.transfer import TransferError
+
+    # 1-4. the SAME preflight the dashboard dry run calls: nothing is written unless it accepts ------
+    accepted, ctx = _transfer_preflight(brains_root, brain_uid, target_env=target_env, target_agent=target_agent,
+                                        out_dir=out_dir, new_brain_id=new_brain_id, log_std_init=log_std_init,
+                                        profile=profile)
+    if ctx is None:
+        return accepted
+    root, src, decision, source_path = ctx["root"], ctx["src"], ctx["decision"], ctx["source_path"]
+    source_body, target_fp, compat = ctx["source_body"], ctx["target_fp"], ctx["compat"]
+    profile_record, out_dir, result = ctx["profile_record"], ctx["out_dir"], ctx["surgery"]
+    proof = result["round_trip"]
+    source_bytes_before = _file_sha(source_path)
+    seed = int(source_body["meta"].get("seed", 0))
 
     # 5. save the child, through the existing checkpoint writer ----------------------------------
     run_id = str(uuid.uuid4())
@@ -152,7 +199,11 @@ def transfer_rl_brain(brains_root, brain_uid, *, target_env, target_agent: str, 
             extra_meta={"run": run_id, "operation": "transfer_fork",
                         "transferred_from_brain_uid": brain_uid, "transfer_target_agent": target_agent,
                         "run_total_steps": 0, "training_steps": 0,
-                        "origin": "brains/M-F transfer"})
+                        "stage_ladder": decision.ladder.id,
+                        "curriculum": {"index": 0, "stage_id": decision.ladder.stages[0].id},
+                        "origin": "brains/M-F transfer"},
+            # a port is untrained: stage 0 of the source's ladder, and no gate evidence carries over
+            curriculum_identity=make_identity(decision.ladder, 0, None))
 
         # 6. the written file must carry exactly the target's contract -------------------------
         written_body = json.loads(out_file.read_text(encoding="utf-8"))

@@ -14,6 +14,8 @@ from playground.rl.checkpoint import _contract_fingerprint
 
 from test_brain_load import _env, make_ml, make_rl
 
+pytestmark = pytest.mark.usefixtures("test_only_ladder")   # Phase A: explicit test-only ladder
+
 
 class TargetAgent:
     """A live-environment stand-in: exposes the same layout and dimension attributes as LocoEnv."""

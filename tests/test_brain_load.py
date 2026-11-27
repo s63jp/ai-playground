@@ -8,9 +8,12 @@ from playground.brains import BrainRegistry, register_brain
 from playground.brains.load import RegisteredContract, load_brain
 from playground.ml.registry import _hash as seal
 from playground.rl.checkpoint import save_checkpoint
-from playground.rl.curriculum import Curriculum
+from playground.rl.curriculum import Curriculum, M7_S1_STAGES
 from playground.rl.env import LocoEnv
 from playground.rl.ppo import Critic, PPOConfig, PPOTrainer, TanhGaussianActor
+
+# Phase A: this module builds real brains on the test-only zero-target ladder (explicit opt-in).
+pytestmark = pytest.mark.usefixtures("test_only_ladder")
 
 ROLL = 128
 
@@ -27,7 +30,12 @@ def make_rl(exp, env, run="run_src", name="ckpt_final.json", steps=ROLL):
     cfg = PPOConfig(rollout_steps=ROLL, epochs=1, minibatch=64, gamma=0.9, gae_lambda=0.9, lr=3e-4)
     actor = TanhGaussianActor(env.obs_dim, env.action_dim, seed=7)
     critic = Critic(env.obs_dim, seed=7)
-    cur = Curriculum(env)
+    # The test-only zero-target ladder (registered by the explicitly requested `test_only_ladder`
+    # fixture): production ladders are refused for ungated training (Phase A continuation policy).
+    from _curriculum_testing import ZERO_TARGET_LADDER_ID, identity
+
+    from playground.rl.continuation_policy import resolve_ladder
+    cur = Curriculum(env, stages=list(resolve_ladder(ZERO_TARGET_LADDER_ID).stages))
     trainer = PPOTrainer(env, actor, critic, cfg, seed=7, total_steps=steps, curriculum=cur)
     trainer.train()
     path = exp / "rl" / run / name
@@ -36,7 +44,9 @@ def make_rl(exp, env, run="run_src", name="ckpt_final.json", steps=ROLL):
                     trainer_state=trainer.rng_state(),
                     extra_meta={"run": run, "stage": cur.stage.id,
                                 "curriculum": {"index": cur.index, "stage_id": cur.stage.id},
-                                "training_steps": trainer.total_valid_steps})
+                                "stage_ladder": ZERO_TARGET_LADDER_ID,
+                                "training_steps": trainer.total_valid_steps},
+                    curriculum_identity=identity(ZERO_TARGET_LADDER_ID, cur.index))
     return path
 
 
