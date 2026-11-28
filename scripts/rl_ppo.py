@@ -191,10 +191,26 @@ def cmd_train(a):
             raise PPOError(f"unknown --stages {stages_arg!r}: allowed {sorted(STAGE_LADDERS)}")
     source_path = Path(a.resume) if op == "resume" else fork_from
     src_meta, src_state = _source_meta(source_path) if source_path is not None else (None, None)
+    # Phase B (D1): the single-use launch authorisation record is an INPUT to decide(), never a second authority.
+    launch, src_ckpt_sha = None, None
+    if getattr(a, "launch_record", None):
+        from playground.rl import launch_authorisation as _la
+        launch = _la.load(a.launch_record)
+    if op == "resume" and a.resume:
+        src_ckpt_sha = json.loads(Path(a.resume).read_text(encoding="utf-8")).get("content_sha256")
     decision = policy.decide("cli", op,
                          ladder_id=(stages_arg or policy.WALKING) if op == "fresh" else stages_arg,
-                         source_meta=src_meta, source_trainer_state=src_state)
+                         source_meta=src_meta, source_trainer_state=src_state,
+                         launch=launch, run_name=a.name, source_checkpoint_sha256=src_ckpt_sha)
     _policy_refuse(decision)
+    if decision.ladder.pb_family:
+        if total_steps > int(launch["record"]["max_decisions"]):
+            raise PPOError(f"total steps {total_steps} exceed the launch record's max_decisions "
+                           f"{launch['record']['max_decisions']}: refusing before anything is created")
+        # consumed BEFORE any folder, file, registration or lineage write; a second use fails here
+        from playground.rl import launch_authorisation as _la
+        marker = _la.consume(launch)
+        print(f"[launch] authorisation record consumed: {marker}", flush=True)
     ladder = decision.ladder
     run_ladder = ladder.id
     out = _out_path(cfg, a)
@@ -217,15 +233,18 @@ def cmd_train(a):
             raise PPOError(
                 f"the fork target {out} already holds a run (progress.jsonl "
                 "exists): forking would mix lineages — refuse")
-    gated_run = run_ladder == policy.M7_S1
+    pb_run = run_ladder == policy.M7_PB
+    gated_run = run_ladder == policy.M7_S1 or pb_run
     if gated_run:
         from playground.rl.gated_training import gated_stage_ids
-        missing = [s for s in gated_stage_ids(ladder.stages) if (stage_budgets or {}).get(s) is None]
+        need = ([s.id for s in ladder.stages if s.env_ready] if pb_run       # PB: every stage incl. the final one
+                else gated_stage_ids(ladder.stages))
+        missing = [s for s in need if (stage_budgets or {}).get(s) is None]
         if missing:
             raise PPOError(f"the gated S1 ladder needs --stage-budget for {missing}: "
                            "refusing to progress without a budget")
     rehearse_every = getattr(a, "rehearse_every", None)   # absent on namespaces built without the flag
-    if not gated_run and rehearse_every:
+    if (not gated_run or pb_run) and rehearse_every:
         raise PPOError("--rehearse-every applies to the gated S1 ladder (--stages m7_s1) only")
 
     fork_record = None
@@ -303,7 +322,30 @@ def cmd_train(a):
     # refuses every other production multi-stage ladder (no budget-only progression).
     gate = None
     gate_registrar = None
-    if gated_run:
+    if pb_run:
+        from playground.rl.curriculum import PB_STAGE_GATES
+        from playground.rl.pb_eval import PBGate
+        (out / "gates").mkdir(parents=True, exist_ok=True)
+
+        def _pb_gate_checkpoint(stage_id):
+            steps = trainer.total_valid_steps
+            cp = save_checkpoint(
+                out / "gates" / f"gate_{stage_id}_{steps:09d}.json", actor=actor, critic=critic,
+                optimizer_actor=trainer.opt_a, optimizer_critic=trainer.opt_c, env=env,
+                cfg_dict=ppo_cfg.as_dict(), seed=seed, trainer_state=trainer.rng_state(),
+                extra_meta={"stage": stage_id, "operation": op, "run": a.name, "training_steps": steps,
+                            "origin": "Phase B gate evaluation (stage-boundary checkpoint)",
+                            "stage_ladder": run_ladder,
+                            "curriculum": {"index": cur.index, "stage_id": cur.stage.id}},
+                curriculum_identity=policy.make_identity(
+                    ladder, cur.index, policy.gate_evidence_from_trainer(trainer)))
+            return {"path": cp["path"], "content_sha256": cp["content_sha256"]}
+
+        gate = PBGate(out, actor=actor, stage_gates=PB_STAGE_GATES,
+                      stage_phases={s.id: dict(s.phase) for s in ladder.stages},
+                      checkpointer=_pb_gate_checkpoint, brain_uid=(a.register or a.name), ladder_id=run_ladder,
+                      curriculum_fingerprint=policy.ladder_fingerprint(ladder.stages))
+    elif gated_run:
         from playground.rl.gated_training import CapabilityGate, GateRegistrar
         if a.register and op == "fresh":
             from playground.config import resolve_path
@@ -340,7 +382,8 @@ def cmd_train(a):
                          total_steps=total_steps, stage_budgets=stage_budgets,
                          curriculum=cur, gate=gate,
                          gate_recheck_steps=(int(a.gate_recheck) if gate is not None else 0),
-                         rehearsal_every=rehearsal_every)
+                         rehearsal_every=(0 if pb_run else rehearsal_every),
+                         stop_at_dev_passed=pb_run)
     if op in ("resume", "continue_fork") and (a.resume or op == "continue_fork"):
         # restore optimiser + rng + counters for exact continuation (the loader verifies the contract
         # fingerprint). The CURRICULUM STAGE was already selected from the source's verified curriculum
@@ -600,6 +643,8 @@ def main(argv=None):
                    help="comma-separated actor/critic trunk widths for this "
                         "run (e.g. 256,256); default: rl.ppo.hidden from the "
                         "YAML config (64,64)")
+    t.add_argument("--launch-record", dest="launch_record", default=None,
+                   help="Phase B (m7_pb) only: path to the single-use launch authorisation record (decision D1)")
     t.add_argument("--stages", default=None,
                    help="the stage ladder for this run: a ladder name "
                         "exported by playground.rl.curriculum (e.g. "

@@ -6,7 +6,7 @@ Implemented and unit-tested (synthetic descriptors in tmp_path only):
   * the refusal rules R_CONFIRM_TAMPERED / LEAK / REPEAT / BURNED / TAINTED;
   * exclusive-create ledger writing (attempt numbers can never be reused).
 
-NOT enabled: ``run_confirmation`` raises unconditionally. Enabling it is an M-B7.4 change.
+``run_confirmation`` was enabled in M-B7.4; it runs only inside an owner-approved confirmation step.
 
 Code access rule (spec 6.5 item 6): ``load_store`` is the only function that opens a confirmation store. It is called
 only from this module, and the store path is always an explicit argument (never repository config). A static test
@@ -152,6 +152,38 @@ def write_ledger_entry(store_root: Path, entry: dict) -> tuple[Path, str]:
     return path, sha256_bytes(data)
 
 
-def run_confirmation(*_args, **_kwargs):
-    """Entry point of the confirmation run. Disabled until M-B7.4 enables it under its own approval."""
-    raise ConfirmationDisabled("the confirmation runner is not enabled (M-B3 skeleton; enabling is M-B7.4)")
+def run_confirmation(*, store_root, commitment: dict, public_commitments: list, gate_id: str, brain_uid: str,
+                     checkpoint_content_sha256: str, protocol_sha256: str, bands_sha256: str, dev_set_sha256: str,
+                     max_failed_attempts: int, ledger_mirror: dict, evaluate_condition, created_at: str) -> dict:
+    """One confirmation attempt (enabled in M-B7.4; first used in an M-B8.4-type SIM step).
+
+    ``store_root`` is one CONFIRM set's folder (salt.bin, descriptors.json), passed explicitly at run time.
+    Every refusal rule is checked BEFORE anything is evaluated. Each condition is evaluated by
+    ``evaluate_condition(descriptor) -> {"passed": bool, ...}`` (pb_eval: the gate's sealed protocol and bands).
+    The verdict is ``confirmed`` only if every condition passes (rule R). One ledger entry is written with
+    exclusive create; its SHA must be mirrored in the in-repository M-G record by the caller. Per-condition
+    results stay in the ledger; the return value carries aggregates only."""
+    store = load_store(Path(store_root))
+    from .pb_evidence import fingerprint
+    fps = [fingerprint(d) for d in store.descriptors]
+    ledger = read_ledger(store_root, gate_id)
+    check_refusals(store=store, commitment=commitment, public_commitments=public_commitments,
+                   confirm_fingerprints=fps, ledger=ledger, ledger_mirror=ledger_mirror,
+                   checkpoint_content_sha256=checkpoint_content_sha256, gate_id=gate_id,
+                   set_id=commitment["set_id"], protocol_sha256=protocol_sha256, bands_sha256=bands_sha256,
+                   dev_set_sha256=dev_set_sha256, max_failed_attempts=max_failed_attempts)
+    per = []
+    for d in store.descriptors:
+        r = evaluate_condition(d)
+        if not isinstance(r, dict) or not isinstance(r.get("passed"), bool):
+            raise TypeError("evaluate_condition must return {'passed': bool, ...}")
+        per.append({"index": d["index"], **r})
+    verdict = "confirmed" if per and all(x["passed"] for x in per) else "confirm_failed"
+    entry = {"format": LEDGER_FORMAT, "gate_id": gate_id, "set_id": commitment["set_id"],
+             "attempt": len(ledger) + 1, "brain_uid": brain_uid,
+             "checkpoint_content_sha256": checkpoint_content_sha256, "protocol_sha256": protocol_sha256,
+             "bands_sha256": bands_sha256, "dev_set_sha256": dev_set_sha256, "per_condition": per,
+             "verdict": verdict, "created_at": created_at}
+    path, sha = write_ledger_entry(store_root, entry)
+    return {"verdict": verdict, "attempt": entry["attempt"], "ledger_entry_sha256": sha,
+            "ledger_path": str(path), "n_conditions": len(per), "n_failed": sum(not x["passed"] for x in per)}

@@ -198,8 +198,55 @@ M7_S1_STAGES = (
                                      "waist_yaw": _M7_N}, _M7_S1_W), True),
 )
 
+# ---- Phase B ladder m7_pb, version 1 (M-B7.4; decisions D2, D3, D4, D9 in M-B7.1_RECORD.md) ------------
+# PB1 in the owner-selected limb order (left arm, right arm, left leg, right leg). Phases match the sealed
+# protocols (pb_sealed/protocols/G-PB1-*.protocol.json): assist 0.6, S1 timing, shuffled targets, the CAL/DEV
+# reset-perturbation distribution (0.05 rad on every policy joint). Leg stages apply D4 option (a): the commanded
+# leg joints are assist-exempt and hips are limited to +-0.35; they are NOT env-ready (no valid reference
+# controller yet, S-4), so the ladder trains the arm stages only. m7_s1 stays frozen and refused (D1/D2).
+_PB_PERTURB = {"joint_offsets": {j: [-0.05, 0.05] for j in (
+    "spine_L2", "left_shoulder", "left_elbow", "right_shoulder", "right_elbow", "head_pitch", "head_yaw",
+    "head_roll", "left_hip", "left_knee", "left_ankle", "right_hip", "right_knee", "right_ankle", "waist_yaw")}}
+_PB_H = (-0.35, 0.35)
+
+
+def _pb_phase(group: str, targets: dict, assist_exempt=()) -> dict:
+    ph = {"gravity_scale": 1.0, "upright_assist": 0.6, "max_steps": 400,
+          "target_velocity": [0.0, 0.0, 0.0],
+          "reward_coeffs": {"limb_tracking": _M7_S1_W},
+          "commands": {"mask": (1, 0, 0, 0), "limb_group": group},
+          "command_schedule": {"group": group, "targets_rad": targets, "shuffle": True,
+                               "hold_windows": 120, "transition_windows": 30},
+          "reset_perturbation": _PB_PERTURB}
+    if assist_exempt:
+        ph["assist_exempt"] = list(assist_exempt)
+    return ph
+
+
+M7_PB_STAGES = (
+    Stage("pb1_left_arm", "PB1 left arm (G-PB1-LA)", "Independent control of the left arm: holds and transitions "
+          "with the other limbs isolated.", 200_000,
+          _pb_phase("left_arm", {"left_shoulder": _M7_T, "left_elbow": _M7_T}), True),
+    Stage("pb1_right_arm", "PB1 right arm (G-PB1-RA)", "Independent control of the right arm.", 200_000,
+          _pb_phase("right_arm", {"right_shoulder": _M7_T, "right_elbow": _M7_T}), True),
+    Stage("pb1_left_leg", "PB1 left leg (G-PB1-LL)", "Blocked: no valid leg reference controller (S-4).",
+          200_000, _pb_phase("left_leg", {"left_hip": _PB_H, "left_knee": _M7_T, "left_ankle": _M7_N},
+                             ("left_hip", "left_knee")), False),
+    Stage("pb1_right_leg", "PB1 right leg (G-PB1-RL)", "Blocked: no valid leg reference controller (S-4).",
+          200_000, _pb_phase("right_leg", {"right_hip": _PB_H, "right_knee": _M7_T, "right_ankle": _M7_N},
+                             ("right_hip", "right_knee")), False),
+)
+PB_STAGE_GATES = {"pb1_left_arm": "G-PB1-LA", "pb1_right_arm": "G-PB1-RA",
+                  "pb1_left_leg": "G-PB1-LL", "pb1_right_leg": "G-PB1-RL"}
+
 # The launcher's explicit ladder registry (scripts/rl_ppo.py --stages):
-STAGE_LADDERS = {"m7_s1": M7_S1_STAGES}
+STAGE_LADDERS = {"m7_s1": M7_S1_STAGES, "m7_pb": M7_PB_STAGES}
+
+# Phase B launch control (decision D1). Added False in M-B7.4. It is set True ONLY in an owner-approved
+# activation step (M-B8.1 type) and returned to False by the mandatory reset step that follows the run. Even when
+# True, decide() accepts m7_pb training only with a valid, unexpired, unconsumed, matching single-use launch
+# authorisation record (rl/launch_authorisation.py). M-B7 never sets it True.
+M7_PB_LAUNCH_AUTHORISED = False
 
 # ---- M7-1a launch gate: SATISFIED by recorded calibration evidence --------
 # The untrained-baseline probe (reports/m7_s1_probe.py ->

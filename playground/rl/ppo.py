@@ -709,7 +709,8 @@ class PPOTrainer:
                  cfg: PPOConfig, *, seed: int = 0, total_steps: int = 1_000_000,
                  stage_budgets: dict | None = None, curriculum=None,
                  on_iteration=None, should_stop=None,
-                 gate=None, gate_recheck_steps: int = 0, rehearsal_every: int = 0):
+                 gate=None, gate_recheck_steps: int = 0, rehearsal_every: int = 0,
+                 stop_at_dev_passed: bool = False):
         # Central progression guard. Every launch path (CLI, Python API, live dashboard session,
         # resume and fork) constructs the trainer, so refusing here cannot be bypassed by a caller.
         from . import capability_gates as _cg
@@ -748,6 +749,13 @@ class PPOTrainer:
             raise PPOError("a gated trainer needs a curriculum: the gate decides stage transitions")
         self.gate = gate
         self.gate_recheck_steps = int(gate_recheck_steps)
+        # Phase B (decision D10): stop at the first passed gate instead of advancing. Every stage is gated,
+        # INCLUDING the final one (DEF-9 fix); the next stage needs a same-ladder resume whose source is
+        # independently confirmed. Default False: every existing path is unchanged.
+        if stop_at_dev_passed and gate is None:
+            raise PPOError("stop_at_dev_passed needs a capability gate")
+        self.stop_at_dev_passed = bool(stop_at_dev_passed)
+        self.dev_passed = None             # set to the passing gate result when the run stops on it
         self.gate_events: list = []        # every gate result this session, passes and failures
         self.retention_events: list = []   # every retention re-check this session (kept or not)
         self._next_gate_at = 0
@@ -791,7 +799,7 @@ class PPOTrainer:
         sid = self.curriculum.stage.id
         stages = self.curriculum.stages
         target_idx = self.curriculum.index + 1
-        if target_idx >= len(stages) or not stages[target_idx].env_ready:
+        if not self.stop_at_dev_passed and (target_idx >= len(stages) or not stages[target_idx].env_ready):
             return None                                # final stage: nothing to gate into
         budget = self.stage_budgets.get(sid)
         if budget is None:
@@ -805,6 +813,9 @@ class PPOTrainer:
         if result.get("passed") is not True:
             self._next_gate_at = self._stage_steps + self.gate_recheck_steps
             return None                                # failed evaluation: hold this stage
+        if self.stop_at_dev_passed:
+            self.dev_passed = dict(result)             # D10: stop here, never advance on a development pass
+            return None
         if not self._retention_holds():
             # The stage passed, but a mastered stage no longer does. Hold here; rehearsal now
             # revisits the forgotten stage while this one keeps training. Re-checked later.
@@ -951,6 +962,10 @@ class PPOTrainer:
                 rec["retention"] = self.retention_events[n_retention_before:]
             if self.on_iteration is not None:
                 self.on_iteration(rec)
+            if self.dev_passed is not None:
+                return {"stopped": True, "reason": "dev_passed", "stage_id": self.curriculum.stage.id,
+                        "gate": self.dev_passed, "total_valid_steps": self.total_valid_steps,
+                        "iteration": self.iteration}
         return {"stopped": False, "total_valid_steps": self.total_valid_steps,
                 "iteration": self.iteration}
 

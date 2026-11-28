@@ -226,7 +226,7 @@ def test_the_launcher_registry_holds_only_production_ladders():
     it, and the read-only reporting helper knows nothing about test ladders."""
     from playground.rl import continuation_policy as cp
     from playground.rl import curriculum as _cur
-    assert set(_cur.STAGE_LADDERS) == {"m7_s1"}
+    assert set(_cur.STAGE_LADDERS) == {"m7_s1", "m7_pb"}     # m7_pb added in M-B7.4 (decision D2)
     assert cp.TEST_LADDERS == {}
     with pytest.raises(ValueError):
         pr.ladder_stages("zero_test")

@@ -27,7 +27,7 @@ def _rules(d):
 
 # ------------------------------------------------------------------ registry (no fixtures requested)
 def test_the_production_registry_is_exactly_m7_s1_and_no_test_ladder_exists():
-    assert set(cur.STAGE_LADDERS) == {"m7_s1"}
+    assert set(cur.STAGE_LADDERS) == {"m7_s1", "m7_pb"}      # m7_pb added in M-B7.4 (decision D2)
     assert cp.TEST_LADDERS == {}
     with pytest.raises(ValueError):
         cp.resolve_ladder("zero_test")

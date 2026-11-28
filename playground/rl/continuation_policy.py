@@ -56,6 +56,7 @@ SOURCE_OPERATIONS = ("resume", "continue_fork", "transfer_fork")
 
 WALKING = "walking"
 M7_S1 = "m7_s1"
+M7_PB = "m7_pb"          # Phase B ladder (decision D2)
 LIVE_PREFIX = "m7_s1_live:"
 
 # Test-only ladders: id -> LadderSpec. EMPTY in production. Only the explicit pytest fixture adds to it.
@@ -73,6 +74,7 @@ class LadderSpec:
     gates_required: bool
     s1_family: bool = False
     test_only: bool = False
+    pb_family: bool = False          # Phase B ladder m7_pb: launch needs the PB flag AND a launch record (D1)
 
 
 @dataclass
@@ -110,6 +112,8 @@ def resolve_ladder(ladder_id) -> LadderSpec:
         return LadderSpec(WALKING, tuple(cur.DEFAULT_STAGES), gates_required=True)
     if ladder_id == M7_S1 and M7_S1 in cur.STAGE_LADDERS:
         return LadderSpec(M7_S1, tuple(cur.STAGE_LADDERS[M7_S1]), gates_required=True, s1_family=True)
+    if ladder_id == M7_PB and M7_PB in cur.STAGE_LADDERS:
+        return LadderSpec(M7_PB, tuple(cur.STAGE_LADDERS[M7_PB]), gates_required=True, pb_family=True)
     if ladder_id.startswith(LIVE_PREFIX):
         limb = ladder_id[len(LIVE_PREFIX):]
         return LadderSpec(ladder_id, tuple(cur.m7_s1_limb_ladder(limb)), gates_required=True, s1_family=True)
@@ -232,9 +236,9 @@ def check_identity(rec) -> list:
 
 # ------------------------------------------------------------------------------- the decision
 def _gate_capable(route: str, operation: str, ladder: LadderSpec) -> bool:
-    """Only the CLI's gated trainer attaches a gate to every transition, and only on the S1 ladder,
-    for a fresh run or a same-run resume."""
-    return route == "cli" and ladder.id == M7_S1 and operation in ("fresh", "resume")
+    """Only the CLI's gated trainer attaches a gate to every transition, and only on the S1 ladder or the Phase B
+    ladder m7_pb, for a fresh run or a same-run resume."""
+    return route == "cli" and ladder.id in (M7_S1, M7_PB) and operation in ("fresh", "resume")
 
 
 def _has_gate_evidence(rec, trainer_state) -> bool:
@@ -246,13 +250,19 @@ def _has_gate_evidence(rec, trainer_state) -> bool:
 
 
 def decide(route: str, operation: str, *, ladder_id: str | None = None, source_meta: dict | None = None,
-           source_trainer_state: dict | None = None) -> Decision:
+           source_trainer_state: dict | None = None, launch: dict | None = None, run_name: str | None = None,
+           source_checkpoint_sha256: str | None = None, now=None) -> Decision:
     """Accept or refuse one training request. Pure: reads definitions and the given metadata only.
 
     fresh          `ladder_id` names the ladder to train.
     resume/continue_fork   the ladder is the SOURCE's recorded ladder; a `ladder_id` that differs refuses.
     transfer_fork  the child starts at stage 0 of the source's recorded ladder; a `ladder_id` that differs
                    refuses (a transfer never changes curriculum).
+
+    Phase B (m7_pb, decision D1): accepted only when ``M7_PB_LAUNCH_AUTHORISED`` is True AND ``launch`` (the
+    result of ``launch_authorisation.load``) is a valid, unexpired, unconsumed record matching exactly this route,
+    operation, ``run_name`` and (for a resume) ``source_checkpoint_sha256``. The record is an input, not a second
+    authority; a failure refuses under the existing launch-blocked rule.
     """
     fails: list = []
     ladder = None
@@ -301,6 +311,19 @@ def decide(route: str, operation: str, *, ladder_id: str | None = None, source_m
         block = m7_s1_launch_block_reason()
         if block:
             fails.append((R_S1_LAUNCH_BLOCKED, f"S1 training is blocked: {block}"))
+    if ladder.pb_family:
+        from . import curriculum as _cur
+        if route != "cli":
+            fails.append((R_S1_LAUNCH_BLOCKED, f"Phase B training runs only through the CLI, not the {route} route"))
+        elif not _cur.M7_PB_LAUNCH_AUTHORISED:
+            fails.append((R_S1_LAUNCH_BLOCKED,
+                          "Phase B training is blocked: M7_PB_LAUNCH_AUTHORISED is False (decision D1)"))
+        else:
+            from .launch_authorisation import check as _launch_check
+            why = _launch_check(launch, ladder_id=M7_PB, operation=operation, run_name=run_name,
+                                source_checkpoint_sha256=source_checkpoint_sha256, now=now)
+            if why:
+                fails.append((R_S1_LAUNCH_BLOCKED, f"Phase B training is blocked: {why}"))
     if ladder.gates_required and _env_ready_count(ladder.stages) > 1 and not _gate_capable(route, operation, ladder):
         fails.append((R_GATES_REQUIRED,
                       (f"ladder {ladder.id!r} progresses only through capability gates, and the {route} "

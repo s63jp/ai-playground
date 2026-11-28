@@ -173,11 +173,25 @@ def _rule(fn):
     return e.value.rule
 
 
-def test_runner_entry_point_raises_unconditionally():
-    with pytest.raises(cf.ConfirmationDisabled):
-        cf.run_confirmation()
-    with pytest.raises(cf.ConfirmationDisabled):
-        cf.run_confirmation(store_root="x", gate_id="G-PB1-LA")
+def test_runner_runs_refusals_first_and_writes_one_ledger_entry(tmp_path):
+    """Enabled in M-B7.4: refusal rules run before any evaluation; one exclusive-create ledger entry."""
+    _st, commit, _fps = _store(tmp_path)
+    calls = []
+    kw = {"store_root": tmp_path, "commitment": commit, "public_commitments": [], "gate_id": "G-PB1-LA",
+          "brain_uid": "b", "checkpoint_content_sha256": SHA_A, "protocol_sha256": SHA_A, "bands_sha256": SHA_B,
+          "dev_set_sha256": SHA_C, "max_failed_attempts": 2, "ledger_mirror": {}, "created_at": "t"}
+    out = cf.run_confirmation(**kw, evaluate_condition=lambda d: calls.append(d["index"]) or {"passed": True})
+    assert out["verdict"] == "confirmed" and out["attempt"] == 1 and len(calls) == 3
+    assert len(cf.read_ledger(tmp_path, "G-PB1-LA")) == 1
+    calls.clear()                                      # same checkpoint again: refused before evaluating anything
+    with pytest.raises(cf.ConfirmationRefused) as e:
+        cf.run_confirmation(**{**kw, "ledger_mirror": {1: out["ledger_entry_sha256"]}},
+                            evaluate_condition=lambda d: calls.append(1) or {"passed": True})
+    assert e.value.rule == cf.R_CONFIRM_REPEAT and calls == []
+    out2 = cf.run_confirmation(**{**kw, "checkpoint_content_sha256": SHA_B,
+                                  "ledger_mirror": {1: out["ledger_entry_sha256"]}},
+                               evaluate_condition=lambda d: {"passed": d["index"] != 1})
+    assert out2["verdict"] == "confirm_failed" and out2["n_failed"] == 1 and out2["attempt"] == 2
 
 
 def test_clean_store_passes_and_tamper_is_refused(tmp_path):
