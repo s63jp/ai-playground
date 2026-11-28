@@ -107,7 +107,9 @@ def snapshot(env, head_body):
     torso = int(m.body("torso").id)
     return {"q": q, "chest_up_z": body_up_z(env, "spine_L2"), "head_up_z": body_up_z(env, head_body),
             "head_pitch_rel": jq(env, "head_pitch"), "root_xy": np.asarray(w.agent_pos(), dtype=float)[:2],
-            "com_xy": np.asarray(d.subtree_com[torso], dtype=float)[:2],
+            # M-B6.5 fix: d.subtree_com is not refreshed on this stepping path (it stayed constant in M-B6.1/6.4
+            # traces); the env's own full-body COM (mass-weighted xipos) is used instead.
+            "com_xy": np.asarray(env._com_xy(), dtype=float),
             "torso_angvel": np.asarray(d.cvel[torso][:3], dtype=float)}
 
 
@@ -672,6 +674,52 @@ def p_supp(out, log):
                    "fingerprint_overlap_with_v1": overlap}
 
 
+def p_armfix(out, log):
+    """M-B6.6: re-measure the arm gates on cal-pb1-v1 and cal-pb1-v2 with the corrected COM (assist 0.6; reference,
+    zero, untrained deterministic and stochastic). Descriptors are read from the committed CAL files, not regenerated."""
+    import torch
+
+    from playground.rl import pb_evidence as ev
+    from playground.rl.ppo import TanhGaussianActor
+    from playground.rl.rewards import LIMB_GROUPS
+    torch.manual_seed(POLICY_SEED)
+    env = make_env(); head = find_head_body(env)
+    dt = float(env.action_repeat) * float(env.world.m.opt.timestep)
+    base = Path(r"C:\Users\jamie\pb_calibration\mb6_20261127")
+    sets = {"cal-pb1-v1": base / "run_b_probes", "cal-pb1-v2": base / "run_c_supplement"}
+    actor = TanhGaussianActor(len(env._get_obs()), env.action_dim, hidden=POLICY_HIDDEN, seed=POLICY_SEED)
+    tdir = out / "traces"; tdir.mkdir()
+    records, verified = [], {}
+    for set_id, folder in sets.items():
+        raw = (folder / f"CAL_{set_id}_descriptors.json").read_bytes()
+        commit = json.loads((folder / f"CAL_{set_id}_commitment.json").read_text(encoding="utf-8"))
+        assert ev.sha256_bytes(raw) == commit["descriptor_file_sha256"], set_id
+        verified[set_id] = commit["descriptor_file_sha256"]
+        for d in json.loads(raw):
+            gate, stage = d["command_plan"]["gate"], d["command_plan"]["stage"]
+            if gate not in ("G-PB1-LA", "G-PB1-RA"):
+                continue
+            idxs = list(LIMB_GROUPS[stage.replace("m7_s1_", "")])
+            q_rest = None
+            for ctrl in ("reference", "zero", "untrained", "untrained_stochastic"):
+                env.set_phase(stage_phase(stage, 0.6, True))
+                env.set_condition(d)
+                env.reset(seed=d["command_plan"]["plan_seed"])
+                tr = run_episode(env, ctrl, 400, head, schedule_qstar, actor)
+                if ctrl == "reference":
+                    q_rest = tr["q"].mean(axis=0)
+                m = episode_metrics(tr, idxs, dt, env, q_rest, max_lag=SUPP_LAG)
+                records.append({"set_id": set_id, "gate": gate, "index": d["index"], "assist": 0.6,
+                                "controller": ctrl, **m})
+                np.savez_compressed(tdir / f"{set_id}_{gate}_{d['index']:03d}_{ctrl}.npz",
+                                    **{k: v for k, v in tr.items() if isinstance(v, np.ndarray)})
+    env.set_condition(None)
+    (out / "ARMFIX_band_inputs.json").write_text(json.dumps({"dt": dt, "records": records}, indent=1),
+                                                 encoding="utf-8")
+    log["armfix"] = {"episodes": len(records), "cal_sets_verified": verified}
+    print("armfix", log["armfix"])
+
+
 # ===================================================================================== main
 
 def main(argv=None):
@@ -695,7 +743,7 @@ def main(argv=None):
                                                      "playground/rl/capability_metrics.py", "scripts/pb_calibration.py",
                                                      "scripts/pb_run_guard.py", "playground/world/physics.py")},
            "config_sha": config_hash(load_config()), "parts": parts, "python": sys.version}
-    funcs = {"supp_bitid": p_supp_bitid, "supp": p_supp, "speed": p_speed, "bitid": p_bitid, "p1": p1, "p2": p2, "p6": p6, "p5": p5, "p4": p4}
+    funcs = {"armfix": p_armfix, "supp_bitid": p_supp_bitid, "supp": p_supp, "speed": p_speed, "bitid": p_bitid, "p1": p1, "p2": p2, "p6": p6, "p5": p5, "p4": p4}
     try:
         for p in parts:
             t0 = time.perf_counter()
