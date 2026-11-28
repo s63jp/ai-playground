@@ -83,6 +83,14 @@ DEFAULTS = {
     "approach_progress": 0.0,
     "stop_tolerance": 0.0,
     "stop_band_m": 0.5,
+    # ---- M-B9.1 Phase B isolation components (defaults 0.0; owner decision on M-B8.5, option A) ----
+    # Each gates on the limb command (mask bit 0) and reads engine MEASUREMENTS only:
+    #   posture_hold  −c · mean_{j∉active limb group} q_j²       (rad², neutral = 0 rad)
+    #   root_anchor   −c · ‖root_xy − episode start_xy‖²         (metres²)
+    #   action_d2     −c · ‖a_t − 2a_{t−1} + a_{t−2}‖²            (encoded actions)
+    "posture_hold": 0.0,
+    "root_anchor": 0.0,
+    "action_d2": 0.0,
 }
 
 # Component KEYS (the observable breakdown terms; DEFAULTS additionally holds
@@ -90,7 +98,7 @@ DEFAULTS = {
 COMPONENT_KEYS = ("progress", "velocity_tracking", "upright", "alive",
                   "effort", "smoothness", "stability", "fall",
                   "limb_tracking", "com_tracking", "approach_progress",
-                  "stop_tolerance")
+                  "stop_tolerance", "posture_hold", "root_anchor", "action_d2")
 
 # ---- Frozen v4 command constants (MEASURED; M7-0 probes P3/P4) ----
 # com anchor: the settled full-body (47.05 kg) standing COM xy
@@ -274,6 +282,52 @@ def stop_tolerance_penalty(m: MeasuredStep, weight, stop_band_m) -> float:
     return -float(weight) * excess
 
 
+# ------------------------------------------------------------- M-B9.1 (Phase B)
+def _uncommanded_idx(cmd: dict) -> list:
+    """Joint indices OUTSIDE the active limb group (the joints a PB1 stage asks to keep still)."""
+    active = set(LIMB_GROUPS.get(cmd.get("limb_group", "all"), ()))
+    return [j for j in LIMB_GROUPS["all"] if j not in active]
+
+
+def posture_hold_penalty(m: MeasuredStep, weight) -> float:
+    """−w · mean_{j∉active group} q_j² over MEASURED joint angles in radians (neutral = 0 rad, the pose the
+    calibration reference controller holds). Gates: weight 0, mask bit 0 (limb) off, no measured angles, or an
+    active group that covers every joint ⇒ 0.0."""
+    if not weight:
+        return 0.0
+    cmd = m.commands
+    if not cmd.get("mask", (0, 0, 0, 0))[0] or m.joint_pos_rad is None:
+        return 0.0
+    idx = _uncommanded_idx(cmd)
+    if not idx:
+        return 0.0
+    q = np.asarray(m.joint_pos_rad, dtype=float)[idx]
+    return -float(weight) * float(np.mean(q * q))
+
+
+def root_anchor_penalty(m: MeasuredStep, weight) -> float:
+    """−w · ‖root_xy − episode-start root_xy‖² (metres², MEASURED). Gates: weight 0, mask bit 0 off, or no
+    measured offset ⇒ 0.0."""
+    if not weight:
+        return 0.0
+    if not m.commands.get("mask", (0, 0, 0, 0))[0] or m.root_offset_xy is None:
+        return 0.0
+    d = np.asarray(m.root_offset_xy, dtype=float)
+    return -float(weight) * float(d @ d)
+
+
+def action_d2_penalty(m: MeasuredStep, action, prev_action, prev2_action, weight) -> float:
+    """−w · ‖a_t − 2a_{t−1} + a_{t−2}‖² over the clipped, encoded actions (the second difference the M5d gate
+    metric measures). Gates: weight 0, mask bit 0 off, or no a_{t−2} yet ⇒ 0.0."""
+    if not weight or prev2_action is None:
+        return 0.0
+    if not m.commands.get("mask", (0, 0, 0, 0))[0]:
+        return 0.0
+    d2 = (np.asarray(action, dtype=np.float64) - 2.0 * np.asarray(prev_action, dtype=np.float64)
+          + np.asarray(prev2_action, dtype=np.float64))
+    return -float(weight) * float(d2 @ d2)
+
+
 @dataclass
 class MeasuredStep:
     """Engine measurements for ONE decision window (built by LocoEnv.step).
@@ -312,10 +366,19 @@ class MeasuredStep:
     dist_to_target: object = None    # (d_before, d_after) metres to the env's
                                      # target point, or None when no target
                                      # point exists (M7-0a default).
+    # ---- M-B9.1 Phase B fields (None keeps every fixture identical) ----
+    joint_pos_rad: object = None     # engine-measured joint angles, radians, over
+                                     # the v4 joint order (15-vector; None in v3)
+    root_offset_xy: object = None    # root xy minus the episode's start root xy,
+                                     # metres (MEASURED; None before a start exists)
 
 
-def compute_reward(m: MeasuredStep, action, prev_action, coeffs: dict | None = None):
+def compute_reward(m: MeasuredStep, action, prev_action, coeffs: dict | None = None,
+                   prev2_action=None):
     """Sum the authoritative reward; returns (total, components).
+
+    ``prev2_action`` (a_{t−2}) feeds only the M-B9.1 ``action_d2`` term; None (the default, and the first two
+    decisions of an episode) makes that term 0.0.
 
     `components` carries every term separately so an episode's score can
     always be explained term by term (mission requirement; consumed by
@@ -357,6 +420,10 @@ def compute_reward(m: MeasuredStep, action, prev_action, coeffs: dict | None = N
         "approach_progress": approach_progress_reward(m, c["approach_progress"]),
         "stop_tolerance": stop_tolerance_penalty(m, c["stop_tolerance"],
                                                  c["stop_band_m"]),
+        # ---- M-B9.1 Phase B isolation components (default 0.0; gate on mask bit 0) ----
+        "posture_hold": posture_hold_penalty(m, c["posture_hold"]),
+        "root_anchor": root_anchor_penalty(m, c["root_anchor"]),
+        "action_d2": action_d2_penalty(m, action, prev, prev2_action, c["action_d2"]),
     }
     total = float(sum(comp.values()))
     return total, {k: float(v) for k, v in comp.items()}

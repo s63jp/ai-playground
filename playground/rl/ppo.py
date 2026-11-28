@@ -64,6 +64,7 @@ Checkpoints store the torch + numpy RNG states for exact resume
 from __future__ import annotations
 
 import math
+from itertools import pairwise
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -88,7 +89,47 @@ PPO_HYPER_DEFAULTS = {
     "log_std_min": -5.0,
     "log_std_max": 2.0,
     "target_kl": None,
+    # M-B9.1 (owner decision on M-B8.5, option B): an optional exploration schedule. Piecewise-linear
+    # [(total_valid_steps, log_std ceiling), ...]; None = the fixed log_std_max clamp, unchanged.
+    "log_std_max_schedule": None,
 }
+
+
+def parse_log_std_schedule(spec) -> tuple | None:
+    """Validate a log-std ceiling schedule: None, or (step, value) pairs with strictly increasing steps >= 0 and
+    finite values. Accepts a list/tuple of pairs or the CLI form "0:0.0,1000000:-1.0"."""
+    if spec is None or spec == "" or spec == []:
+        return None
+    if isinstance(spec, str):
+        try:
+            pts = [(int(a), float(b)) for a, b in (p.split(":") for p in spec.split(","))]
+        except ValueError as e:
+            raise PPOError(f"log_std_max_schedule {spec!r}: expected 'step:value,step:value,...'") from e
+    else:
+        try:
+            pts = [(int(a), float(b)) for a, b in spec]
+        except (TypeError, ValueError) as e:
+            raise PPOError(f"log_std_max_schedule must be (step, value) pairs: {e}") from e
+    if not pts:
+        return None
+    if pts[0][0] < 0 or any(b[0] <= a[0] for a, b in pairwise(pts)):
+        raise PPOError("log_std_max_schedule steps must start >= 0 and strictly increase")
+    if not all(math.isfinite(v) for _, v in pts):
+        raise PPOError("log_std_max_schedule values must be finite")
+    return tuple(pts)
+
+
+def log_std_ceiling(schedule, steps: int) -> float | None:
+    """The scheduled log-std ceiling at ``steps``: linear between points, flat before the first and after the
+    last. None when there is no schedule."""
+    if not schedule:
+        return None
+    if steps <= schedule[0][0]:
+        return float(schedule[0][1])
+    for (s0, v0), (s1, v1) in pairwise(schedule):
+        if steps <= s1:
+            return float(v0 + (v1 - v0) * (steps - s0) / (s1 - s0))
+    return float(schedule[-1][1])
 
 ACTION_EPS = 1e-6        # boundary guard inside log(1 - a^2)
 LOG2PI = 1.8378770664093453
@@ -301,6 +342,11 @@ class PPOConfig:
     log_std_min: float = -5.0
     log_std_max: float = 2.0
     target_kl: float | None = None
+    log_std_max_schedule: tuple | None = None   # M-B9.1 option B (see parse_log_std_schedule)
+
+    def __post_init__(self):
+        # checkpoints store the schedule as JSON lists; normalise to validated pairs
+        self.log_std_max_schedule = parse_log_std_schedule(self.log_std_max_schedule)
 
     @classmethod
     def from_rl_cfg(cls, rl_cfg: dict | None) -> "PPOConfig":
@@ -342,11 +388,16 @@ class PPOConfig:
                    log_std_min=float(cfg["log_std_min"]),
                    log_std_max=float(cfg["log_std_max"]),
                    target_kl=(None if cfg["target_kl"] is None
-                              else float(cfg["target_kl"])))
+                              else float(cfg["target_kl"])),
+                   log_std_max_schedule=cfg.get("log_std_max_schedule"))
 
     def as_dict(self) -> dict:
         d = {k: v for k, v in self.__dict__.items()}
         d["hidden"] = list(d["hidden"])
+        if d.get("log_std_max_schedule") is None:
+            d.pop("log_std_max_schedule", None)   # unscheduled configs serialise exactly as before
+        else:
+            d["log_std_max_schedule"] = [list(p) for p in d["log_std_max_schedule"]]
         return d
 
 
@@ -893,6 +944,20 @@ class PPOTrainer:
         self.rehearsal.record(len(buf))
         return buf
 
+    def _apply_log_std_schedule(self) -> float | None:
+        """M-B9.1 option B. Before each iteration's rollout, set the actor's log-std ceiling from the schedule
+        (never above cfg.log_std_max) and project the parameter down to it, so sigma cannot sit above the ceiling
+        with a dead (clamped) gradient. Applied once per iteration: the rollout and its update see one ceiling.
+        No schedule ⇒ nothing changes (returns None)."""
+        c = log_std_ceiling(self.cfg.log_std_max_schedule, self.total_valid_steps)
+        if c is None:
+            return None
+        c = max(float(self.cfg.log_std_min), min(float(self.cfg.log_std_max), c))
+        self.actor.log_std_max = c
+        with self.actor.torch.no_grad():
+            self.actor.log_std.clamp_(max=c)
+        return c
+
     # ------------------------------------------------------------ main loop
     def train(self) -> dict:
         import time
@@ -904,6 +969,7 @@ class PPOTrainer:
                         "total_valid_steps": self.total_valid_steps,
                         "iteration": self.iteration}
             t0 = time.perf_counter()
+            ceiling = self._apply_log_std_schedule()
             rehearse = self._rehearsal_stage()
             if rehearse is None:
                 buf = collect_rollout(self.env, self.actor, self.critic,
@@ -949,6 +1015,7 @@ class PPOTrainer:
                 "wall_s": round(wall, 3),
                 "steps_per_s": round(steps / wall, 1) if wall > 0 else None,
                 "sigma": self.actor.sigma_now(),
+                **({} if ceiling is None else {"log_std_ceiling": ceiling}),
                 "faulted_windows": roll.get("faulted_windows"),
                 "update_rejected": bool(metrics.get("rejected")),
             }

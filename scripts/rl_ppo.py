@@ -174,6 +174,12 @@ def cmd_train(a):
         ppo_cfg.lr = float(a.lr)
     if a.rollout_steps is not None:
         ppo_cfg.rollout_steps = int(a.rollout_steps)
+    # M-B9.1 option B: exploration settings (recorded in config.json and every checkpoint's cfg)
+    if getattr(a, "log_std_init", None) is not None:
+        ppo_cfg.log_std_init = float(a.log_std_init)
+    if getattr(a, "log_std_max_schedule", None):
+        from playground.rl.ppo import parse_log_std_schedule
+        ppo_cfg.log_std_max_schedule = parse_log_std_schedule(a.log_std_max_schedule)
 
     torch = __import__("torch")
     torch.set_num_threads(1)     # tiny MLPs: thread pool overhead dominates
@@ -621,6 +627,10 @@ def main(argv=None):
     t.add_argument("--rollout-steps", type=int, default=None)
     t.add_argument("--ent-coef", type=float, default=None)
     t.add_argument("--lr", type=float, default=None)
+    t.add_argument("--log-std-init", dest="log_std_init", type=float, default=None,
+                   help="initial policy log-std (default: config, 0.0 = sigma 1)")
+    t.add_argument("--log-std-max-schedule", dest="log_std_max_schedule", default=None,
+                   help="piecewise-linear log-std ceiling over training steps, e.g. 0:0.0,1000000:-1.0")
     t.add_argument("--stage-budget", default=None,
                    help="e.g. standing=400000,controlled=500000")
     t.add_argument("--resume", default=None)

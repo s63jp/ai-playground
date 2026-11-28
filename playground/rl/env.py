@@ -236,6 +236,7 @@ class LocoEnv:
             kp, kd = self._gains.get(name, (15.0, 1.5))
             self.world.set_joint_target(name, 0.0, kp=kp, kd=kd, source="neural_policy")
         self.prev_action = np.zeros(self.action_dim, dtype=np.float32)
+        self.prev2_action = None
         self.step_count = 0
         # B1 boundary accounting (per episode; reset() zeroes it):
         self._reset_boundary_stats()
@@ -813,6 +814,7 @@ class LocoEnv:
         self._plan_command_episode(seed)
         self._collect_bodies()
         self.prev_action = np.zeros(self.action_dim, dtype=np.float32)
+        self.prev2_action = None              # M-B9.1 action_d2: no a_{t−2} at an episode's start
         self.step_count = 0
         self._reset_boundary_stats()
         self._metrics_reset(seed=seed)
@@ -951,17 +953,22 @@ class LocoEnv:
             # full-body COM xy (P4 method), normalized joint positions over
             # the contract's joint list, and target-point distances.
             if self._is_v3:
-                com_xy_v4, jpos_norm = None, None
+                com_xy_v4, jpos_norm, jpos_rad = None, None, None
             else:
                 com_xy_v4 = self._com_xy()
                 jpos_norm = np.zeros(len(self.joint_names), dtype=np.float64)
+                jpos_rad = np.zeros(len(self.joint_names), dtype=np.float64)
                 for i, name in enumerate(self.joint_names):
                     jj = self.world.m.joint(name)
                     lo, hi = self.joint_range[name]
                     span = (hi - lo) if (hi - lo) != 0.0 else 1.0
                     qposadr = int(jj.qposadr[0])
-                    jpos_norm[i] = (float(self.world.d.qpos[qposadr])
-                                    - lo) / span * 2.0 - 1.0
+                    jpos_rad[i] = float(self.world.d.qpos[qposadr])
+                    jpos_norm[i] = (jpos_rad[i] - lo) / span * 2.0 - 1.0
+            # M-B9.1: root xy relative to this episode's start (recorded at reset, after any perturbation)
+            start = self._metrics.get("start_position")
+            root_off = (None if start is None
+                        else np.asarray(pos_after[:2], dtype=float) - np.asarray(start[:2], dtype=float))
             dist_after = self._target_dist()
             ms = MeasuredStep(
                 position_before=pos_before, position_after=pos_after,
@@ -974,9 +981,14 @@ class LocoEnv:
                 joint_pos_norm=(None if jpos_norm is None else jpos_norm),
                 com_xy=com_xy_v4,
                 dist_to_target=(None if dist_before is None or dist_after is None
-                                else (float(dist_before), float(dist_after))))
+                                else (float(dist_before), float(dist_after))),
+                joint_pos_rad=jpos_rad, root_offset_xy=root_off)
             reward, components = compute_reward(ms, action, self.prev_action,
-                                                self._reward_cfg)
+                                                self._reward_cfg,
+                                                prev2_action=self.prev2_action)
+        # a_{t−2} for the next window: only a REAL earlier action (the zero prev_action of an episode's first
+        # decision is not one), so action_d2 starts at the episode's third decision
+        self.prev2_action = self.prev_action.copy() if self.step_count >= 2 else None
         self.prev_action = action.copy()
         # ---- termination / truncation ----
         terminated = bool(is_fault or fell)
