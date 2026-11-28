@@ -1,0 +1,70 @@
+{
+  "checkpoint": "C:/Users/jamie/ai-playground/experiments/rl_live/live_20261120_000759/ckpt_final.json",
+  "seed_base": 97010000,
+  "episodes": 12,
+  "max_steps": 400,
+  "rows": {
+    "zero_action_assist_0.0": {
+      "falls": 0,
+      "episodes_fell": 0,
+      "net_displacement_m_mean": 0.01001432952491027,
+      "net_displacement_m_max": 0.010014329525544022,
+      "reward_total_mean": 998.8923418243344,
+      "reward_total_min": 998.8923418243344,
+      "wall_s": 24.2
+    },
+    "zero_action_assist_0.6": {
+      "falls": 0,
+      "episodes_fell": 0,
+      "net_displacement_m_mean": 0.01001432952491027,
+      "net_displacement_m_max": 0.010014329525544022,
+      "reward_total_mean": 998.8923418243344,
+      "reward_total_min": 998.8923418243344,
+      "wall_s": 24.9
+    },
+    "policy_assist_0.0": {
+      "passed": false,
+      "criteria": {
+        "no_falls": false,
+        "drift_within_zero_action_bound": false,
+        "reward_within_zero_action_bound": false
+      },
+      "protocol_sha256": "1ecad5a56cb6822f09218fccf1ac89c7c1ee603091198d509b632507a8f752e1",
+      "policy": {
+        "net_displacement_m_mean": 1.0700734316953657,
+        "reward_total_mean": 61.333813068524485,
+        "falls_total": 12,
+        "episodes": 12
+      },
+      "zero_action": {
+        "net_displacement_m_mean": 0.01001432952491027,
+        "reward_total_mean": 998.8923418243344,
+        "falls_total": 0,
+        "episodes": 12
+      },
+      "wall_s": 30.9
+    },
+    "policy_assist_0.6": {
+      "passed": false,
+      "criteria": {
+        "no_falls": true,
+        "drift_within_zero_action_bound": false,
+        "reward_within_zero_action_bound": false
+      },
+      "protocol_sha256": "2049febd6508c7a85fc5255fcdf0031026843918c59434d42f6720db3d250720",
+      "policy": {
+        "net_displacement_m_mean": 0.3309371191236414,
+        "reward_total_mean": 938.0964240951748,
+        "falls_total": 0,
+        "episodes": 12
+      },
+      "zero_action": {
+        "net_displacement_m_mean": 0.01001432952491027,
+        "reward_total_mean": 998.8923418243344,
+        "falls_total": 0,
+        "episodes": 12
+      },
+      "wall_s": 55.4
+    }
+  }
+}

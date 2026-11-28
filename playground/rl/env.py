@@ -218,6 +218,17 @@ class LocoEnv:
         self._cmd_schedule = None    # validated spec dict, or None
         self._cmd_plan = None        # this episode's segments [(prev, tgt, len)]
         self._cmd_window = 0         # decision windows since the last reset
+        # ---- M-B5 (Phase B): opt-in reset perturbation. None ⇒ reset() takes
+        # exactly the pre-M-B5 path. The phase key holds a DISTRIBUTION spec
+        # (sampled per reset(seed)); set_condition() holds one concrete
+        # INSTANCE from a condition descriptor and takes precedence. ----
+        self._reset_perturbation = None   # validated spec dict, or None
+        self._condition = None            # (descriptor fingerprint, instance), or None
+        self._last_perturbation = None    # the instance applied at the last reset
+        # ---- M-B6.3 (Phase B, D4 option (a)): opt-in assist exemption. Joints
+        # named here keep the policy's own PD target under upright_assist.
+        # Empty ⇒ the assist loop behaves exactly as before. ----
+        self._assist_exempt = frozenset()
 
         self._target_point = None   # env-side target point, metres world xyz
         self._upright_window = deque(maxlen=25)  # stability window (decisions)
@@ -683,6 +694,25 @@ class LocoEnv:
             self._set_command_schedule(phase['command_schedule'])
         elif not self._is_v3:
             self._set_command_schedule(None)
+        if 'reset_perturbation' in phase:
+            # M-B5: opt-in, non-cumulative (a phase without the key clears it).
+            if self._is_v3:
+                raise ValueError("phase 'reset_perturbation' requires contract version 4")
+            from .conditions import validate_spec
+            self._reset_perturbation = validate_spec(phase['reset_perturbation'], self.joint_names)
+        else:
+            self._reset_perturbation = None
+        if 'assist_exempt' in phase:
+            # M-B6.3 (D4 option (a)): opt-in, non-cumulative, v4 only.
+            if self._is_v3:
+                raise ValueError("phase 'assist_exempt' requires contract version 4")
+            ex = phase['assist_exempt']
+            assisted = ("spine_L2", "left_hip", "right_hip", "left_knee", "right_knee")
+            if not isinstance(ex, (list, tuple)) or any(n not in assisted for n in ex):
+                raise ValueError(f"assist_exempt must list assisted joints only: {assisted}")
+            self._assist_exempt = frozenset(ex)
+        else:
+            self._assist_exempt = frozenset()
         if 'max_steps' in phase:
             self.max_steps = int(phase['max_steps'])
 
@@ -696,6 +726,55 @@ class LocoEnv:
     @property
     def target_velocity(self) -> np.ndarray:
         return self._target_vel.copy()
+
+    # ------------------------------------------------------------ M-B5 hook
+    def set_condition(self, descriptor: dict | None) -> None:
+        """Condition-descriptor hook (Phase B, opt-in). A validated
+        `pb_condition_descriptor/1` fixes the reset-perturbation INSTANCE for
+        every following reset until cleared with None. It takes precedence over
+        the phase's `reset_perturbation` distribution. v4 only."""
+        if descriptor is None:
+            self._condition = None
+            return
+        if self._is_v3:
+            raise ValueError("condition descriptors require contract version 4")
+        from .conditions import instance_from_descriptor
+        from .pb_evidence import fingerprint
+        inst = instance_from_descriptor(descriptor, self.joint_names)
+        self._condition = (fingerprint(descriptor), inst)
+
+    @property
+    def last_perturbation(self) -> dict | None:
+        """The perturbation instance applied at the last reset (None if none)."""
+        return None if self._last_perturbation is None else dict(self._last_perturbation)
+
+    def _apply_reset_perturbation(self, seed) -> None:
+        """Initial conditions only (the same class as the seeded xy jitter):
+        joint angle offsets and velocities and a root xy shift (the agent_x /
+        agent_y slides; the rig has no root rotation DOF), then one
+        forward pass. Never called when neither the phase key nor a descriptor
+        is set."""
+        import mujoco as _mj
+
+        from .conditions import sample_reset_perturbation
+        if self._condition is not None:
+            fp, inst = self._condition
+        else:
+            if seed is None:
+                raise ValueError("a reset_perturbation distribution needs an explicit reset seed")
+            fp, inst = None, sample_reset_perturbation(int(seed), self._reset_perturbation)
+        w = self.world
+        m, d = w.m, w.d
+        for name, off in (inst.get('joint_offsets') or {}).items():
+            d.qpos[int(m.jnt_qposadr[int(m.joint(name).id)])] += float(off)
+        for name, vel in (inst.get('joint_velocities') or {}).items():
+            d.qvel[self._dof_of(name)] = float(vel)
+        rt = w._ag(w.default_agent)
+        if 'xy' in inst:
+            d.qpos[rt.aq] += float(inst['xy'][0])
+            d.qpos[rt.aq + 1] += float(inst['xy'][1])
+        _mj.mj_forward(m, d)
+        self._last_perturbation = {"descriptor_fingerprint": fp, **inst}
 
     # ------------------------------------------------------------ lifecycle
     def reset(self, seed: int | None = None):
@@ -719,6 +798,9 @@ class LocoEnv:
             self.world.setup_agent_pose(self.world.default_agent,
                                         position=[float(base[0] + dx),
                                                   float(base[1] + dy)])
+        self._last_perturbation = None
+        if self._condition is not None or self._reset_perturbation is not None:
+            self._apply_reset_perturbation(seed)
         # Passive posture hinges: conventional PD (env infrastructure, tagged
         # separately from the policy's demands for saturation attribution).
         for name, (kp, kd) in self._posture_gains.items():
@@ -791,6 +873,8 @@ class LocoEnv:
         if self.upright_assist > 0.0:
             w = min(1.0, float(self.upright_assist))
             for name in ("spine_L2", "left_hip", "right_hip", "left_knee", "right_knee"):
+                if name in self._assist_exempt:
+                    continue
                 if name in self._last_targets:
                     blended = (1.0 - w) * self._last_targets[name]
                     kp, kd = self._gains.get(name, (15.0, 1.5))

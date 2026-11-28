@@ -62,7 +62,7 @@ def test_fingerprint_diff_extends_to_kd_ranges_version(tmp_path):
     actor = TanhGaussianActor(env.obs_dim, env.action_dim, seed=1)
     critic = Critic(env.obs_dim, seed=2)
     save_checkpoint(tmp_path / "c.json", actor=actor, critic=critic,
-                    env=env, seed=3)
+                    env=env, seed=3, curriculum_identity=identity())
     ok = _live_fingerprint(env)
     load_checkpoint(tmp_path / "c.json", obs_fingerprint=ok["observation"],
                     action_fingerprint=ok["action"])        # identical loads
@@ -107,7 +107,7 @@ def _v3_parent(tmp_path):
         actor.log_std.copy_(
             actor.torch.linspace(-1.2, 0.4, env.action_dim))
     ck = save_checkpoint(tmp_path / "v3.json", actor=actor, critic=critic,
-                         env=env, seed=13)
+                         env=env, seed=13, curriculum_identity=identity())
     return ck["path"], env, actor, critic
 
 
@@ -180,7 +180,11 @@ def test_surgery_refuses_non_prefix_and_downgrades(tmp_path):
 _scripts = Path(__file__).resolve().parent.parent / "scripts"
 if str(_scripts.parent) not in __import__("sys").path:
     __import__("sys").path.insert(0, str(_scripts.parent))
+from _curriculum_testing import identity
+
 import scripts.rl_ppo as rl_ppo  # noqa: E402  (ROOT already on sys.path)
+
+pytestmark = pytest.mark.usefixtures("test_only_ladder")   # Phase A: explicit test-only ladder
 
 TINY = dict(steps=512, rollout_steps=512)   # one PPO iteration; no stage flips
 
@@ -192,7 +196,7 @@ def _namespace(name, out, **kw):
                                                             TINY["rollout_steps"]),
         ent_coef=None, lr=None, stage_budget=None, resume=kw.get("resume"),
         fork_from=kw.get("fork_from"), out=str(out),
-        operation=kw.get("operation"))
+        operation=kw.get("operation"), stages="zero_test")   # test-only ladder: walking is refused
 
 
 def _tiny_run(ns):

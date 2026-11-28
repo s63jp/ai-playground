@@ -188,6 +188,17 @@ def _hv2_dir() -> str:
 _HV2_CACHE: dict | None = None
 
 
+def humanoid_asset_digest(raw: bool = False) -> str:
+    """SHA-256 of assets/humanoid_mujoco.xml with line endings normalised to LF.
+
+    The working-tree bytes differ by platform (core.autocrlf checks the file out with CRLF on Windows, LF on
+    Linux CI), so the fingerprint is taken over LF-normalised content: the same asset hashes the same everywhere.
+    ``raw=True`` returns the hash of the bytes as they are on disk (legacy fingerprints were taken that way)."""
+    with open(HUMANOID_ASSET_PATH, "rb") as fh:
+        data = fh.read()
+    return hashlib.sha256(data if raw else data.replace(b"\r\n", b"\n")).hexdigest()
+
+
 def _hv2_data() -> dict:
     """manifest + frozen inertials for the humanoid_v2 visual set (cached).
 
@@ -203,10 +214,10 @@ def _hv2_data() -> dict:
             mf = json.load(fh)
         with open(os.path.join(base, "inertials.json"), "r", encoding="utf-8") as fh:
             inert = json.load(fh)
-        with open(HUMANOID_ASSET_PATH, "rb") as fh:
-            digest = hashlib.sha256(fh.read()).hexdigest()
+        digest = humanoid_asset_digest()
         recorded = inert.get("humanoid_asset_sha256")
-        if recorded and recorded != digest:
+        # a legacy table may carry the raw (platform line-ending) hash; it still identifies the same asset bytes
+        if recorded and recorded not in (digest, humanoid_asset_digest(raw=True)):
             raise AssertionError(
                 "humanoid_v2: inertials.json was frozen against "
                 "humanoid_mujoco.xml %s but the asset is now %s. Re-run "

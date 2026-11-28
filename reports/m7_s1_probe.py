@@ -44,7 +44,30 @@ from playground.rl.env import LocoEnv                       # noqa: E402
 from playground.rl.ppo import TanhGaussianActor             # noqa: E402
 from playground.rl.rewards import LIMB_GROUPS               # noqa: E402
 
-P2_PATH = ROOT.parent / "ai-playground-audit" / "m7_p2_pd_reference.json"
+# DEF-12 (Phase B M-B5): the historical default resolves OUTSIDE this checkout and does not exist from it.
+# The P2 data path is now explicit: --p2 PATH or the AIPG_P2_PATH environment variable. The historical default is
+# kept only as the fallback name, and a missing file is refused with a clear message instead of a traceback.
+P2_DEFAULT = ROOT.parent / "ai-playground-audit" / "m7_p2_pd_reference.json"
+
+
+def resolve_p2_path(argv=None, environ=None) -> Path:
+    """The P2 reference JSON: --p2 PATH, else $AIPG_P2_PATH, else the historical default. Must exist."""
+    import os
+    argv = list(sys.argv[1:] if argv is None else argv)
+    environ = os.environ if environ is None else environ
+    path = None
+    if "--p2" in argv:
+        i = argv.index("--p2")
+        if i + 1 >= len(argv):
+            raise SystemExit("--p2 needs a path")
+        path = Path(argv[i + 1])
+    elif environ.get("AIPG_P2_PATH"):
+        path = Path(environ["AIPG_P2_PATH"])
+    else:
+        path = P2_DEFAULT
+    if not path.is_file():
+        raise SystemExit(f"P2 reference data not found: {path} (pass --p2 PATH or set AIPG_P2_PATH)")
+    return path
 
 SEED = 97_010_000           # the S1 held-out eval seed base (report §5)
 MARGIN = 2.0                # gate band = P2 abs-err * margin (report §5)
@@ -113,7 +136,7 @@ def _replay(stage, policy=None):
 
 
 def main():
-    p2 = json.loads(P2_PATH.read_text(encoding="utf-8"))
+    p2 = json.loads(resolve_p2_path().read_text(encoding="utf-8"))
     p2_summary = p2["summary"]
     env0 = LocoEnv()   # for joint ranges / names
 

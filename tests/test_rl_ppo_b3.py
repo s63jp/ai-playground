@@ -18,6 +18,9 @@ from playground.rl.checkpoint import (CheckpointError, load_checkpoint,
 from playground.rl.ppo import (PPOConfig, PPOError, RolloutBuffer,
                                TanhGaussianActor, Critic, compute_gae,
                                normalize_advantage, ppo_update)
+from _curriculum_testing import identity
+
+pytestmark = pytest.mark.usefixtures("test_only_ladder")   # Phase A: explicit test-only ladder
 
 OBS = 43
 ACT = 14
@@ -384,7 +387,7 @@ def test_checkpoint_roundtrip_envless(tmp_path):
                             obs_fingerprint=obs_fp, action_fingerprint=act_fp,
                             cfg_dict={"rollout_steps": 8}, seed=7,
                             trainer_state={"total_valid_steps": 12345,
-                                           "episode_counter": 9})
+                                           "episode_counter": 9}, curriculum_identity=identity())
     assert saved["bytes"] > 0
     out = load_checkpoint(tmp_path / "c.json", obs_fingerprint=obs_fp,
                           action_fingerprint=act_fp)
@@ -407,7 +410,7 @@ def test_checkpoint_tamper_rejected(tmp_path):
     obs_fp = {"dim": OBS, "sections": [], "joint_order": []}
     act_fp = {"action_dim": ACT, "mapping": "m", "joints": []}
     save_checkpoint(tmp_path / "c.json", actor=actor, critic=critic,
-                    obs_fingerprint=obs_fp, action_fingerprint=act_fp)
+                    obs_fingerprint=obs_fp, action_fingerprint=act_fp, curriculum_identity=identity())
     body = json.loads((tmp_path / "c.json").read_text(encoding="utf-8"))
     w = body["actor"]["log_std"]
     w[0] = float(w[0]) + 0.5
@@ -426,7 +429,7 @@ def test_checkpoint_contract_mismatch_rejected_clearly(tmp_path):
     act_fp = {"action_dim": ACT, "mapping": "target = lo + (a + 1)*0.5*(hi - lo)",
               "joints": [{"name": f"j{i}"} for i in range(ACT)]}
     save_checkpoint(tmp_path / "c.json", actor=actor, critic=critic,
-                    obs_fingerprint=obs_fp, action_fingerprint=act_fp)
+                    obs_fingerprint=obs_fp, action_fingerprint=act_fp, curriculum_identity=identity())
     with pytest.raises(CheckpointError) as e:
         load_checkpoint(tmp_path / "c.json",
                         obs_fingerprint={"dim": OBS, "sections": [], "joint_order": []},
@@ -438,8 +441,8 @@ def test_checkpoint_requires_fingerprints(tmp_path):
     actor = _actor(seed=60)
     critic = _critic(seed=61)
     with pytest.raises(CheckpointError):
-        save_checkpoint(tmp_path / "c.json", actor=actor, critic=critic)
+        save_checkpoint(tmp_path / "c.json", actor=actor, critic=critic, curriculum_identity=identity())
     save_checkpoint(tmp_path / "c.json", actor=actor, critic=critic,
-                    obs_fingerprint={"dim": OBS}, action_fingerprint={"action_dim": ACT})
+                    obs_fingerprint={"dim": OBS}, action_fingerprint={"action_dim": ACT}, curriculum_identity=identity())
     with pytest.raises(CheckpointError):
         load_checkpoint(tmp_path / "c.json")

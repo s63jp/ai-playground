@@ -220,12 +220,21 @@ def test_limb_tracking_active_group_only():
 
 
 # -------------------------------------------------------------- launcher
-def test_s1_launch_gate_cleared_when_calibrated():
-    """The calibration launch gate is SATISFIED while the shipped
-    limb_tracking coefficient sits inside the measured feasible window (the
-    baseline probe recorded w=2.0 in [0.75, 5.18])."""
-    from playground.rl.curriculum import m7_s1_launch_block_reason
-    assert m7_s1_launch_block_reason() is None
+def test_s1_launch_gate_blocked_without_owner_authorisation():
+    """Decision 2026-11-20 (A-15): S1 launch is NOT authorised. Even with the
+    shipped coefficient inside the calibration window, the gate must block."""
+    import playground.rl.curriculum as cur
+    assert cur.M7_S1_LAUNCH_AUTHORISED is False
+    reason = cur.m7_s1_launch_block_reason()
+    assert reason and "not authorised" in reason
+
+
+def test_s1_launch_gate_clear_only_when_authorised_and_calibrated(monkeypatch):
+    """Once the owner authorises launch AND the shipped coefficient sits inside
+    the measured window (w=2.0 in [0.75, 5.18]), the gate clears."""
+    import playground.rl.curriculum as cur
+    monkeypatch.setattr(cur, "M7_S1_LAUNCH_AUTHORISED", True)
+    assert cur.m7_s1_launch_block_reason() is None
 
 
 def test_s1_launch_gate_blocks_uncalibrated(monkeypatch, tmp_path):
@@ -236,6 +245,7 @@ def test_s1_launch_gate_blocks_uncalibrated(monkeypatch, tmp_path):
     import playground.rl.curriculum as cur
     import scripts.rl_ppo as rl_ppo
     from playground.rl.ppo import PPOError
+    monkeypatch.setattr(cur, "M7_S1_LAUNCH_AUTHORISED", True)  # isolate the window check
     monkeypatch.setattr(cur, "_M7_S1_W", 0.1)   # below the measured signal floor
     reason = cur.m7_s1_launch_block_reason()
     assert reason and "outside the measured calibration window" in reason
@@ -264,7 +274,7 @@ def test_s1_limb_ladder_is_standing_plus_one_limb():
             m7_s1_limb_ladder(bad)
 
 
-def test_launcher_records_stage_ladder_tag(tmp_path):
+def test_launcher_records_stage_ladder_tag(tmp_path, test_only_ladder):
     import argparse
     import json
     import scripts.rl_ppo as rl_ppo
@@ -272,12 +282,29 @@ def test_launcher_records_stage_ladder_tag(tmp_path):
     args = argparse.Namespace(
         name="rec", steps=512, seed=20261117, rollout_steps=512,
         ent_coef=None, lr=None, stage_budget=None, resume=None,
-        fork_from=None, out=str(out), operation="fresh", stages=None)
+        fork_from=None, out=str(out), operation="fresh", stages="zero_test")
     rl_ppo.cmd_train(args)
     cfgj = json.loads((out / "config.json").read_text(encoding="utf-8"))
-    assert cfgj["stage_ladder"] == "default"
+    assert cfgj["stage_ladder"] == "zero_test"
     res = json.loads((out / "result.json").read_text(encoding="utf-8"))
-    assert res["stage_ladder"] == "default"
+    assert res["stage_ladder"] == "zero_test"
+    ident = json.loads((out / "ckpt_final.json").read_text(encoding="utf-8"))["meta"]["curriculum_identity"]
+    assert ident["ladder_id"] == "zero_test" and ident["stage_index"] == 0 and ident["stage_id"] == "standing"
+
+
+def test_launcher_without_a_ladder_is_refused_before_creating_anything(tmp_path):
+    """No --stages means the walking ladder: refused (gates required; locomotion is also refused), and the
+    refusal comes before the run folder exists (Phase A)."""
+    import argparse
+    import scripts.rl_ppo as rl_ppo
+    from playground.rl.ppo import PPOError
+    args = argparse.Namespace(
+        name="walk", steps=512, seed=20261117, rollout_steps=512, ent_coef=None, lr=None,
+        stage_budget=None, resume=None, fork_from=None, out=str(tmp_path / "walk"),
+        operation="fresh", stages=None)
+    with pytest.raises(PPOError, match="R_GATES_REQUIRED"):
+        rl_ppo.cmd_train(args)
+    assert not (tmp_path / "walk").exists()
 
 
 def test_launcher_refuses_unknown_ladder(tmp_path):

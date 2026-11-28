@@ -119,13 +119,25 @@ def _torch_rng_from_json(s: str) -> None:
 def save_checkpoint(path, *, actor, critic, optimizer_actor=None,
                     optimizer_critic=None, env=None, obs_fingerprint=None,
                     action_fingerprint=None, cfg_dict=None, seed=0,
-                    trainer_state=None, extra_meta=None) -> dict:
+                    trainer_state=None, extra_meta=None, curriculum_identity=None) -> dict:
     """Write a checkpoint. Returns {"path", "content_sha256", "bytes"}.
 
     `env` (preferred) supplies the live contract fingerprints; for envless
     saves (unit tests) pass `obs_fingerprint`/`action_fingerprint` dicts.
     `trainer_state` carries step/episode/rng counters (PPOTrainer.rng_state).
+
+    Phase A: `curriculum_identity` is REQUIRED (rl/continuation_policy.py
+    `curriculum_identity/1`). A new checkpoint without a valid record is
+    refused before anything is written; reading old (legacy) checkpoints is
+    unaffected.
     """
+    from .continuation_policy import IDENTITY_KEY, PolicyError, require_valid_identity
+    try:
+        identity = require_valid_identity(curriculum_identity)
+    except PolicyError as exc:
+        raise CheckpointError(str(exc)) from exc
+    if extra_meta and IDENTITY_KEY in extra_meta:
+        raise CheckpointError("pass the identity as curriculum_identity=, not inside extra_meta")
     torch = _torch()
     if env is not None:
         contract = _contract_fingerprint(env)
@@ -167,6 +179,7 @@ def save_checkpoint(path, *, actor, critic, optimizer_actor=None,
             "aipg_note": ("training checkpoint only; the .aipg portable brain "
                           "format is milestone B5"),
             **(extra_meta or {}),
+            IDENTITY_KEY: identity,
         },
         "actor": {k: _tensor_to_list(v) for k, v in actor.state_dict().items()},
         "critic": {k: _tensor_to_list(v) for k, v in critic.state_dict().items()},

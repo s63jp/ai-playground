@@ -64,16 +64,18 @@ def test_run_faster_than_walk(pc: PlayerController, world: PhysicsWorld):
 from fastapi.testclient import TestClient
 from playground.dashboard.server import create_app
 
-def test_api_join_without_provider():
-    app = create_app()
+# Always pass the tmp-rooted cfg/db fixtures: a bare create_app() opens the REAL experiments/playground.db
+# (WAL mode), which is how a killed/clean test run created and removed playground.db-wal/-shm (2026-11-22).
+def test_api_join_without_provider(cfg, db):
+    app = create_app(cfg, db)
     client = TestClient(app)
     resp = client.post("/api/player/join")
     assert resp.status_code == 200
     # should return error dict because no provider set
     assert "error" in resp.json()
 
-def test_api_input_without_join():
-    app = create_app()
+def test_api_input_without_join(cfg, db):
+    app = create_app(cfg, db)
     client = TestClient(app)
     resp = client.post("/api/player/input", json={"move": [0,0], "yaw":0, "pitch":0, "jump":False, "run":False})
     assert resp.status_code == 200

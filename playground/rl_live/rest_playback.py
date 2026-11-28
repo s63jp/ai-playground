@@ -25,13 +25,20 @@ from .playback import PlaybackError, PlaybackSession
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def resolve_playback_root(live_root: Path) -> Path:
+    """Playback run dirs sit beside the live output root, so a relocated live
+    root relocates playback too. With the default live root this is the
+    production ROOT/experiments/rl_playback (the sibling of rl_live)."""
+    return Path(live_root).parent / "rl_playback"
+
+
 def register_rl_playback_routes(app, cfg: dict | None = None, *,
                                 out_root: Path | None = None,
                                 frame_hz: float = 30.0):
     rl_live_cfg = dict((cfg or {}).get("rl_live") or {})
     live_root = Path(out_root or rl_live_cfg.get(
         "out_root") or ROOT / "experiments" / "rl_live")
-    pb_root = ROOT / "experiments" / "rl_playback"
+    pb_root = resolve_playback_root(live_root)
     # checkpoints may be played from any of the training output roots
     allowed_roots = [live_root, ROOT / "experiments" / "rl", pb_root]
 

@@ -65,6 +65,14 @@ held-out eval runs (§5.2 inactive-rest bands).
 
 ## 5. Launch gate — STILL CLOSED pending authorization
 
+> **Correction, 2026-11-20 (owner decision A-15):** S1 launch is NOT authorised.
+> Between this report and the owner's review, the gate code was changed to a
+> window-only check, so the launcher passed. That is now corrected: the code
+> has an explicit `M7_S1_LAUNCH_AUTHORISED = False` (`playground/rl/curriculum.py`),
+> checked first by `m7_s1_launch_block_reason()`. The window check remains a
+> second condition. See `docs/PROJECT_REVIEW_2026-11-20.md` §8.1.
+> The calibration evidence in this report is unchanged.
+
 `M7_S1_PROVISIONAL` remains **True**: `scripts/rl_ppo.py train --stages m7_s1`
 is still refused. Per the M7-1a report §7, the run launches only after review
 of this gate report. No individual-limb training has been started.

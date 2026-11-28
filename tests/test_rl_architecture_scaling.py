@@ -38,7 +38,11 @@ from playground.rl.transfer import (TransferError, parent_sha256,
 _scripts = Path(__file__).resolve().parent.parent / "scripts"
 if str(_scripts.parent) not in __import__("sys").path:
     __import__("sys").path.insert(0, str(_scripts.parent))
+from _curriculum_testing import identity
+
 import scripts.rl_ppo as rl_ppo  # noqa: E402
+
+pytestmark = pytest.mark.usefixtures("test_only_ladder")   # Phase A: explicit test-only ladder
 
 
 @pytest.fixture(scope="module")
@@ -182,7 +186,7 @@ def test_checkpoint_records_and_restores_architecture(_v4_env, tmp_path, hidden)
     actor = TanhGaussianActor(obs_dim, 15, hidden=hidden, seed=7)
     critic = Critic(obs_dim, hidden=hidden, seed=8)
     saved = save_checkpoint(tmp_path / "c.json", actor=actor, critic=critic,
-                            **_envless_fps(_v4_env), seed=9)
+                            **_envless_fps(_v4_env), seed=9, curriculum_identity=identity())
     body = json.loads(Path(saved["path"]).read_text(encoding="utf-8"))
     assert body["meta"]["policy"]["hidden"] == list(hidden)   # recorded truth
     out = load_checkpoint(saved["path"], **_envless_fps(_v4_env))
@@ -222,7 +226,7 @@ def test_no_silent_architecture_substitution(_v4_env, tmp_path, recorded):
     actor = TanhGaussianActor(_v4_env.obs_dim, 15, hidden=hidden, seed=11)
     critic = Critic(_v4_env.obs_dim, hidden=hidden, seed=12)
     saved = save_checkpoint(tmp_path / "c.json", actor=actor, critic=critic,
-                            **_envless_fps(_v4_env), seed=13)
+                            **_envless_fps(_v4_env), seed=13, curriculum_identity=identity())
     _rehash(saved["path"], lambda b: b["meta"]["policy"].__setitem__(
         "hidden", recorded))
     with pytest.raises(CheckpointError, match="do not fit") as e:
@@ -250,7 +254,7 @@ def test_sizeless_historical_checkpoint_loads_at_64x64(tmp_path):
     critic = Critic(43, hidden=(64, 64), seed=15)
     saved = save_checkpoint(tmp_path / "old.json", actor=actor, critic=critic,
                             obs_fingerprint=obs_fp, action_fingerprint=act_fp,
-                            seed=16)
+                            seed=16, curriculum_identity=identity())
     body = json.loads(Path(saved["path"]).read_text(encoding="utf-8"))
     body["meta"]["policy"].pop("hidden")
     body.pop("content_sha256", None)
@@ -280,7 +284,7 @@ def test_sizeless_historical_architecture_mismatch_refused(tmp_path):
     critic = Critic(43, hidden=(128, 128), seed=18)
     saved = save_checkpoint(tmp_path / "weird.json", actor=actor, critic=critic,
                             obs_fingerprint=obs_fp, action_fingerprint=act_fp,
-                            seed=19)
+                            seed=19, curriculum_identity=identity())
     _rehash(saved["path"], lambda b: b["meta"]["policy"].pop("hidden"))
     with pytest.raises(CheckpointError, match="64, 64"):
         load_checkpoint(saved["path"], obs_fingerprint=obs_fp,
@@ -323,7 +327,7 @@ def test_optimiser_state_restores_fit_to_architecture(_v4_env, tmp_path):
     assert stats["batches"] > 0
     saved = save_checkpoint(tmp_path / "opt.json", actor=actor, critic=critic,
                             optimizer_actor=opt_a, optimizer_critic=opt_c,
-                            **_envless_fps(_v4_env), seed=24)
+                            **_envless_fps(_v4_env), seed=24, curriculum_identity=identity())
     # rebuild a checkpoint WITH optimiser state the way the trainer saves it
     from playground.rl.checkpoint import _opt_from_json, _opt_to_json
     body = json.loads(Path(saved["path"]).read_text(encoding="utf-8"))
@@ -357,7 +361,7 @@ def _v3_parent(tmp_path, hidden, name="p"):
         actor.log_std.copy_(
             actor.torch.linspace(-1.2, 0.4, env.action_dim))
     ck = save_checkpoint(tmp_path / f"{name}.json", actor=actor, critic=critic,
-                         env=env, seed=28)
+                         env=env, seed=28, curriculum_identity=identity())
     return ck["path"]
 
 
@@ -429,7 +433,7 @@ def _namespace(name, out, **kw):
         ent_coef=None, lr=None, stage_budget=None, resume=kw.get("resume"),
         fork_from=kw.get("fork_from"), out=str(out),
         operation=kw.get("operation"), hidden=kw.get("hidden"),
-        stages=None)
+        stages="zero_test")   # test-only ladder: the walking default is locomotion-refused
 
 
 def test_launcher_fresh_selects_and_records_architecture(tmp_path):

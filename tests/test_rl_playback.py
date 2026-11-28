@@ -19,9 +19,11 @@ import numpy as np
 import pytest
 
 REPO = Path(__file__).resolve().parents[1]
-CKPT = REPO / "experiments" / "rl" / "b3_run1" / "ckpt_final.json"
-RECORDED = (REPO / "experiments" / "rl" / "b3_run1" /
-            "eval_sustained_s97010000_10ep.json")
+# Phase A: the B3 run now lives in the protected baselines folder. Playback only READS it (legacy checkpoint,
+# walking phase rule unchanged); test_playback_never_writes_b3_run1 proves no byte changes.
+B3_RUN = REPO / "baselines" / "b3_run1"
+CKPT = B3_RUN / "ckpt_final.json"
+RECORDED = B3_RUN / "eval_sustained_s97010000_10ep.json"
 
 FAST_PHASE = {"gravity_scale": 1.0, "upright_assist": 0.0, "max_steps": 6,
               "target_velocity": [0.0, 0.5, 0.0]}
@@ -295,8 +297,17 @@ def test_modes_and_replays(need_ckpt, tmp_path):
                 sess.playback_control("pause")
                 if not wait_state(sess, "paused", 5):
                     continue
-                if sess._tap._decision < 1:      # parked at a fresh episode
-                    sess.playback_control("resume")
+                # `state == "paused"` is set by the control call at once, but the
+                # decision loop parks only at its NEXT decision check: a pause
+                # landing in an episode's last decision finishes that episode
+                # and parks at the next one's start. Verify the park itself:
+                # the decision counter must hold still for longer than one
+                # decision window (0.4 s here) and sit strictly mid-episode.
+                time.sleep(1.0)
+                d_parked = sess._tap._decision
+                time.sleep(0.6)
+                if not (1 <= d_parked < 6 and sess._tap._decision == d_parked):
+                    sess.playback_control("resume")   # not parked mid-episode
                     continue
                 n0 = len(sess._episode_records)
                 sess.playback_control("reset")
@@ -385,10 +396,11 @@ def test_rig_seam_restored_and_default_rig_untouched_after_stop(
 
 
 # ------------------------------------------------- the read-only guarantees
-def test_deterministic_same_seed_replays_identically(need_ckpt):
+def test_deterministic_same_seed_replays_identically(need_ckpt, tmp_path):
     """Race-free proof of the deterministic replay identity: two full
     episodes of the SAME seed under the mean action reproduce the identical
-    trajectory (same rig, same loader, THE deterministic convention)."""
+    trajectory (same rig, same loader, THE deterministic convention). The rig
+    copy is written under tmp_path, never the real experiments/rl_playback."""
     import torch
     torch.set_num_threads(1)
     from playground.config import load_config
@@ -397,8 +409,8 @@ def test_deterministic_same_seed_replays_identically(need_ckpt):
     from playground.rl.checkpoint import load_checkpoint
     from playground.rl_live import playback as pb
 
-    rig = pb.extract_b3_rig_xml(REPO / "experiments" / "rl_playback"
-                                / "_pytest_rig")
+    rig = pb.extract_b3_rig_xml(tmp_path / "_pytest_rig")
+    assert Path(rig["path"]).resolve().is_relative_to(tmp_path.resolve()), rig["path"]
     from playground.world import spec as world_spec
     prev = str(world_spec.HUMANOID_ASSET_PATH)
     world_spec.HUMANOID_ASSET_PATH = rig["path"]
@@ -461,15 +473,18 @@ def test_no_ppo_path_and_weights_never_change(need_ckpt, tmp_path):
 
 
 def test_playback_never_writes_b3_run1(need_ckpt, tmp_path):
-    b3 = REPO / "experiments" / "rl" / "b3_run1"
+    import hashlib
+    b3 = B3_RUN
 
     def snap(root: Path):
         out = {}
         for p in sorted(root.rglob("*")):
-            if p.is_file():
-                st = p.stat()
-                out[str(p)] = (st.st_size, st.st_mtime_ns)
+            st = p.stat()
+            out[str(p)] = ("dir" if p.is_dir() else hashlib.sha256(p.read_bytes()).hexdigest(),
+                           st.st_size, st.st_mtime_ns)
         return out
+
+    assert len([k for k, v in snap(b3).items() if v[0] != "dir"]) == 6     # every baseline file is covered
 
     before = snap(b3)
     sess = make_session(tmp_path, name="pb_ro")
@@ -481,3 +496,122 @@ def test_playback_never_writes_b3_run1(need_ckpt, tmp_path):
         stopsess(sess)
     after = snap(b3)
     assert after == before, "the playback session wrote to b3_run1"
+
+
+# ---- Phase A R2.1: the playback path calls no writer (controlled fixtures; no training, no simulation) ----
+WRITERS = (("playground.rl.checkpoint", "save_checkpoint"),
+           ("playground.brains.writer", "register_brain"),
+           ("playground.brains.evaluations", "record_evaluation"))
+
+
+def _spy_on_writers(monkeypatch) -> list:
+    """Replace every loaded reference to the three writers (found by identity across sys.modules, so names
+    imported elsewhere with `from x import f` are covered too) with a spy that records, then raises."""
+    import importlib
+    import sys
+    calls: list = []
+    for mod_name, fn_name in WRITERS:
+        original = getattr(importlib.import_module(mod_name), fn_name)
+
+        def spy(*a, _name=fn_name, **kw):
+            calls.append(_name)
+            raise AssertionError(f"playback called the writer {_name}")
+        for mod in list(sys.modules.values()):
+            if getattr(mod, "__dict__", None) is None:
+                continue
+            for attr, val in list(vars(mod).items()):
+                if val is original:
+                    monkeypatch.setattr(mod, attr, spy)
+    return calls
+
+
+def _synthetic_env(monkeypatch) -> dict:
+    """LocoEnv reset/step/episode_summary return synthetic values (3-decision truncating episodes); physics is
+    never advanced. Works with the no_training fixture, which skips the construction settle and trips any
+    other world step."""
+    from playground.rl.env import LocoEnv
+    counts = {"reset": 0, "step": 0}
+
+    def reset(self, seed=None):
+        counts["reset"] += 1
+        self.step_count = 0
+        return np.zeros(self.obs_dim, dtype=np.float32)
+
+    def step(self, action):
+        counts["step"] += 1
+        self.step_count += 1
+        return np.zeros(self.obs_dim, dtype=np.float32), 0.0, False, self.step_count >= 3, {}
+
+    def episode_summary(self):
+        return {"steps": self.step_count, "sim_time_s": 0.0, "start_position": [0.0, 0.0, 0.0],
+                "final_position": [0.0, 0.0, 0.0], "net_displacement_m": 0.0, "mean_speed_m_s": 0.0,
+                "falls": 0, "faulted_windows": 0, "truncated_at": self.step_count,
+                "target_velocity": [0.0, 0.5, 0.0], "upright_fraction": 1.0, "min_up_z": 1.0,
+                "effort_total_j": 0.0, "reward_total": 0.0}
+
+    monkeypatch.setattr(LocoEnv, "reset", reset)
+    monkeypatch.setattr(LocoEnv, "step", step)
+    monkeypatch.setattr(LocoEnv, "episode_summary", episode_summary)
+    return counts
+
+
+def test_playback_path_calls_no_writer(need_ckpt, tmp_path, monkeypatch, no_training):
+    """R2.1: the REAL PlaybackSession (rig extraction + verification, contract read, ladder classification,
+    THE checkpoint loader on the legacy b3_run1 checkpoint, identity, frame tap, episode loop, episode records,
+    final weight proof) runs to completion and calls none of save_checkpoint / register_brain /
+    record_evaluation. No training, no simulation: the env is synthetic, the construction settle is skipped,
+    and mujoco.mj_step / torch backward are trip-wired."""
+    import mujoco
+    import torch
+    sim_calls: list = []
+
+    def trip(name):
+        def _raise(*a, **kw):
+            sim_calls.append(name)
+            raise AssertionError(f"{name} called during the playback writer test")
+        return _raise
+    monkeypatch.setattr(mujoco, "mj_step", trip("mujoco.mj_step"))
+    monkeypatch.setattr(torch.Tensor, "backward", trip("torch.backward"))
+    env_calls = _synthetic_env(monkeypatch)
+    writer_calls = _spy_on_writers(monkeypatch)
+
+    b3 = sorted(p for p in B3_RUN.iterdir() if p.is_file())
+    before = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in b3}
+    sink = RecordingSink()
+    sess = make_session(tmp_path, name="pb_no_writer")
+    wire_sink(sess, sink)
+    try:
+        assert sess.start()["ok"] is True
+        assert wait_state(sess, "running", 30), sess._error
+        assert wait_records(sess, 2, 30), sess._error
+    finally:
+        stopsess(sess)
+
+    assert sess.state == "stopped", sess._error
+    assert writer_calls == [], writer_calls
+    assert sim_calls == [] and no_training["collect_rollout"] == 0 and no_training["ppo_update"] == 0
+    assert no_training["construction_settle_skipped"] > 0          # the env was really built
+    assert env_calls["reset"] >= 2 and env_calls["step"] >= 6      # the playback loop really ran
+    ident = sess.status()["session"]["identity"]
+    assert ident["actor_unmodified"] is True and ident["actor_sha256_end"] == ident["actor_sha256_start"]
+    assert ident["checkpoint_name"] == "ckpt_final.json" and ident["rig"]["verified"] is True
+    assert kinds(sink).get("frame", 0) >= 6
+    # outputs only inside the session root; b3_run1 byte-identical
+    written = {p.relative_to(tmp_path).parts[:2] for p in tmp_path.rglob("*") if p.is_file()}
+    assert written and all(parts == ("pb_runs", "pb_no_writer") for parts in written), written
+    assert {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in b3} == before
+
+
+def test_writer_spy_catches_every_writer(monkeypatch):
+    """Control for test_playback_path_calls_no_writer: the spy really intercepts each writer, both at its
+    defining module and through a name re-exported elsewhere, so an empty call list there is meaningful."""
+    import importlib
+
+    import playground.brains as brains_pkg
+    calls = _spy_on_writers(monkeypatch)
+    for mod_name, fn_name in WRITERS:
+        with pytest.raises(AssertionError, match=fn_name):
+            getattr(importlib.import_module(mod_name), fn_name)()
+    with pytest.raises(AssertionError, match="register_brain"):
+        brains_pkg.register_brain()                                   # the package re-export
+    assert calls == ["save_checkpoint", "register_brain", "record_evaluation", "register_brain"]

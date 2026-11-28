@@ -104,29 +104,34 @@ def test_s1_objectives_registered():
 
 
 def test_s1_start_blocked_when_uncalibrated(tmp_path, monkeypatch):
-    """The live start path enforces the calibration launch gate: an
-    out-of-window coefficient refuses the S1 objective before any thread."""
+    """The live start path enforces the calibration launch gate: with owner
+    authorisation granted, an out-of-window coefficient still refuses the S1
+    objective (R_S1_LAUNCH_BLOCKED, calibration message) before any thread or
+    run directory exists."""
     import playground.rl.curriculum as cur
+    monkeypatch.setattr(cur, "M7_S1_LAUNCH_AUTHORISED", True)
     monkeypatch.setattr(cur, "_M7_S1_W", 0.1)
     sess = _make_session(tmp_path)
     r = sess.start(objective="m7_s1_head", total_steps=100, name="blocked")
-    assert r["ok"] is False and r["error"]["code"] == "s1_gate_blocked"
+    assert r["ok"] is False and r["error"]["code"] == "policy_refused"
+    assert r["error"]["rule"] == "R_S1_LAUNCH_BLOCKED"
+    assert "calibration window" in r["error"]["message"]
     assert sess.state == "idle"
+    assert not (tmp_path / "rl_live").exists()
 
 
-def test_s1_start_builds_limb_ladder(tmp_path):
-    """With the gate satisfied (shipped w=2.0), an S1 start builds the
-    standing+limb ladder and records the limb stage in the run config."""
-    import json
+def test_s1_start_refused_without_capability_gates(tmp_path, monkeypatch):
+    """Phase A: even with S1 authorised and calibrated (shipped w=2.0), the live
+    fresh route cannot attach a capability gate to every ladder transition, so a
+    budget-only standing+limb ladder is refused (R_GATES_REQUIRED) with no side
+    effects. Replaces the pre-policy test that built the ladder here."""
+    import playground.rl.curriculum as cur
+    monkeypatch.setattr(cur, "M7_S1_LAUNCH_AUTHORISED", True)
     sess = _make_session(tmp_path)
     r = sess.start(objective="m7_s1_head", total_steps=30, name="s1run",
                    stage_budgets={"standing": 10})
-    assert r["ok"] is True
-    t0 = time.time()
-    while sess.state not in ("stopped", "error") and time.time() - t0 < 10:
-        time.sleep(0.03)
-    assert sess.state == "stopped", sess._error
-    assert sess.config.limb_stage_id == "m7_s1_head"
-    assert sess.config.s1 is True
-    rc = json.loads((sess._run_dir / "run_config.json").read_text(encoding="utf-8"))
-    assert rc["limb_stage_id"] == "m7_s1_head"
+    assert r["ok"] is False and r["error"]["code"] == "policy_refused"
+    assert r["error"]["rule"] == "R_GATES_REQUIRED"
+    assert [d["rule"] for d in r["error"]["details"]] == ["R_GATES_REQUIRED"]
+    assert sess.state == "idle"
+    assert not (tmp_path / "rl_live").exists()

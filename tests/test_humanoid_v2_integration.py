@@ -25,6 +25,9 @@ sys.path.insert(0, REPO)
 import mujoco
 from playground.config import load_config
 from playground.world.spec import build_mjcf, build_specs
+from _curriculum_testing import identity
+
+pytestmark = pytest.mark.usefixtures("test_only_ladder")   # Phase A: explicit test-only ladder
 
 MESH_DIR = os.path.join(REPO, "assets", "meshes", "humanoid_v2")
 MANIFEST = json.load(open(os.path.join(MESH_DIR, "manifest.json"), encoding="utf-8"))
@@ -357,7 +360,7 @@ def test_checkpoint_roundtrip_under_the_visual_model():
     path = os.path.join(tempfile.mkdtemp(prefix="hv2ck_"), "ckpt.json")
     save_checkpoint(path, actor=TanhGaussianActor(env.obs_dim, env.action_dim),
                     critic=Critic(env.obs_dim), env=env,
-                    trainer_state={"step": 1})
+                    trainer_state={"step": 1}, curriculum_identity=identity())
     assert load_checkpoint(path, env=env) is not None   # raises on drift
 
     legacy = LocoEnv({"agent_body": {"type": "humanoid"}})
@@ -366,6 +369,6 @@ def test_checkpoint_roundtrip_under_the_visual_model():
     save_checkpoint(lpath,
                     actor=TanhGaussianActor(legacy.obs_dim, legacy.action_dim),
                     critic=Critic(legacy.obs_dim), env=legacy,
-                    trainer_state={"step": 1})
+                    trainer_state={"step": 1}, curriculum_identity=identity())
     # the two worlds share ONE contract - that is what visual-only means
     assert load_checkpoint(lpath, env=env) is not None

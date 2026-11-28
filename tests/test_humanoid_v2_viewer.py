@@ -17,7 +17,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "playground" / "dashboard" / "static" / "assets" / "humanoid_v2"
-SRC_FBX = ROOT.parent / "humanoid-robot" / "assets" / "humanoid_robot_rigged.fbx"
+PARITY_FIXTURE = ROOT / "tests" / "fixtures" / "humanoid_v2_viewer_parity.json"
 SRC_SKEL = ROOT / "playground" / "rl_live" / "humanoid_v2" / "blender_skeleton.json"
 JS_MATH = ROOT / "playground" / "dashboard" / "static" / "js" / "humanoid_v2.js"
 NODE_CANDIDATES = [shutil.which("node"),
@@ -48,7 +48,13 @@ def bounds():
 
 # ----------------------------------------------------------------- Happy
 def test_static_assets_are_byte_identical_to_verified_sources():
-    assert _sha(ASSETS / "humanoid_robot_rigged.fbx") == _sha(SRC_FBX)
+    # The FBX's verified SHA-256 is version-controlled in the provenance block of
+    # the parity fixture, which export_viewer_assets.py writes after copying the
+    # FBX from the Blender export and re-checking its hash. Comparing the served
+    # bytes to that record keeps the byte-for-byte check without depending on a
+    # sibling checkout at a developer-specific path.
+    recorded = json.loads(PARITY_FIXTURE.read_text(encoding="utf-8"))["provenance"]
+    assert _sha(ASSETS / "humanoid_robot_rigged.fbx") == recorded["fbx_sha256"]
     assert _sha(ASSETS / "blender_skeleton.json") == _sha(SRC_SKEL)
 
 
@@ -84,9 +90,14 @@ def test_left_and_right_meshes_are_mirrored_and_distinct(bounds):
 
 def test_js_parity_suite_passes_against_python_retarget():
     node = _node()
+    # Older Node needs --experimental-default-type=module to load the ESM .js module the test imports; newer Node
+    # (22.12+) detects ESM syntax by itself and has dropped the flag ("bad option"), so fall back to no flag.
     res = subprocess.run(
         [node, "--experimental-default-type=module", "tests/js/humanoid_v2_math.test.mjs"],
         cwd=ROOT, capture_output=True, text=True, timeout=120)
+    if res.returncode != 0 and "bad option" in res.stderr:
+        res = subprocess.run([node, "tests/js/humanoid_v2_math.test.mjs"],
+                             cwd=ROOT, capture_output=True, text=True, timeout=120)
     out = res.stdout + res.stderr
     assert res.returncode == 0, out
     assert "PARITY ok: 7 frames, 245 mesh matrices" in out

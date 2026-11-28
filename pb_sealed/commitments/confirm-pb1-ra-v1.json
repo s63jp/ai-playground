@@ -1,0 +1,12 @@
+{
+ "format": "pb_condition_commitment/1",
+ "set_id": "confirm-pb1-ra-v1",
+ "family": "confirm",
+ "count": 59,
+ "distribution_spec_sha256": "5b727f5e1ccd163cb0817161d9abd6fbb65595d0bd9beea946e89f4558c78132",
+ "generator_sha256": "27fe318f31229395ccee08e41f39dcc651b8687ca2f1831cfc65db2abed285b6",
+ "descriptor_file_sha256": "6bd70ed990cce10d6338dadb5ee230642e91c00190de9df0cdd8334eed6ccd0f",
+ "salt_sha256": "b36072fa6e62ed05f612489cac3b77f8c7260b7d5d02a1eabdb308a7a730e3dc",
+ "created_at": "2026-11-28T14:39:56",
+ "approval_ref": "M-B7.3 (owner: 'Proceed to M-B7.3', 2026-11-28); N per D10 p=0.05 (M-B7.1_RECORD.md A4)"
+}

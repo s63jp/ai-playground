@@ -1021,9 +1021,14 @@ async function loadRl() {
       `<div class="small">passive conventional PD (outside the action space): ${c.action.passive_conventional_pd.map((p) => `${esc(p.name)} → ${fmt(p.target_rad, 1)} (${fmt(p.kp, 1)}/${fmt(p.kd, 1)})`).join(', ')}</div>` +
       `<div class="small muted">decimation: policy every ${fmt(c.action.control_period_ms, 0)} ms (PD at ${fmt(c.action.pd_control_hz, 0)} Hz) · actuation: ${esc(c.action.actuation_mode)} · tagged "${esc(c.action.source_tag)}"</div>`;
     const curriculum = await api('/api/rl/curriculum');
-    $('#rl-curriculum').innerHTML = `<table><tr><th>stage</th><th>name</th><th>target v*</th><th>upright assist</th><th>duration (decisions)</th><th>status</th></tr>${curriculum.stages.map((s) =>
-      `<tr><td><b>${esc(s.id)}</b></td><td>${esc(s.name)}</td><td>${s.phase.target_velocity ? `[${s.phase.target_velocity.map((v) => fmt(v, 2)).join(', ')}]` : '–'}</td><td>${s.phase.upright_assist != null ? fmt(s.phase.upright_assist, 1) : '–'}</td><td>${s.duration_decisions || '–'}</td><td class="${s.env_ready ? 'ok' : ''}">${s.env_ready ? 'ready' : 'reserved (needs env-side hook)'}</td></tr>`).join('')}</table>` +
-      `<div class="small muted">${esc(curriculum.note)}</div>`;
+    const yn = (b) => (b ? 'yes' : 'no');
+    const tri = (v) => (v === null || v === undefined ? 'not evaluated' : (v ? 'yes' : 'no'));
+    const ladderTable = (lad) => `<div class="small"><b>${esc(lad.label)}</b> — ${esc(lad.role)}</div>` +
+      `<table><tr><th>stage</th><th>name</th><th>environment configured</th><th>evaluation available</th><th>gate passed</th><th>retention holding</th><th>mastered</th><th>progression permitted</th></tr>${lad.stages.map((s) =>
+        `<tr><td><b>${esc(s.id)}</b></td><td>${esc(s.name)}</td><td>${yn(s.environment_configured)}</td><td>${yn(s.evaluation_available)}</td><td>${tri(s.gate_passed)}</td><td>${tri(s.retention_holding)}</td><td>${yn(s.mastered)}</td><td>${yn(s.progression_permitted)}</td></tr>`).join('')}</table>`;
+    $('#rl-curriculum').innerHTML = (curriculum.ladders || []).map(ladderTable).join('') +
+      `<div class="small muted">${esc(curriculum.note)}</div>` +
+      `<div class="small muted">${esc((curriculum.guard && curriculum.guard.rule) || '')}</div>`;
     status.textContent = `contract v${c.contract_version}`;
     status.className = 'muted small';
   } catch (e) {

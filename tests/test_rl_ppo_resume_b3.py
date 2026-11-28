@@ -16,9 +16,11 @@ the state restored:
      rewrite is the documented non-cumulative rewrite, a semantically exact
      no-op).
 
-The interrupted twin continues at the recorded stage (standing → controlled
+The interrupted twin continues at the recorded stage (standing → test_hold
 transition happens identically in both runs) and the final network states
-are compared bit-for-bit.
+are compared bit-for-bit. Phase A: the run uses the explicitly requested
+two-stage TEST ladder (budget-only progression is refused on production
+ladders), and the stage is restored from the checkpoint's curriculum identity.
 """
 import numpy as np
 import pytest
@@ -42,7 +44,9 @@ def _env():
                         "rl": {"max_episode_steps": 400}})
 
 
-def test_resume_continuity_bit_exact(tmp_path):
+def test_resume_continuity_bit_exact(tmp_path, test_two_stage_ladder):
+    from _curriculum_testing import identity
+    stages = list(test_two_stage_ladder.stages)
     torch = TanhGaussianActor(3, 2).torch
     torch.set_num_threads(1)
     cfg = _cfg()
@@ -53,7 +57,7 @@ def test_resume_continuity_bit_exact(tmp_path):
     torch.manual_seed(SEED)
     actor_a = TanhGaussianActor(env_a.obs_dim, env_a.action_dim, seed=SEED)
     critic_a = Critic(env_a.obs_dim, seed=SEED)
-    cur_a = Curriculum(env_a)          # binds + applies standing
+    cur_a = Curriculum(env_a, stages=stages)   # binds + applies standing (two-stage test ladder)
     trainer_a = PPOTrainer(env_a, actor_a, critic_a, cfg, seed=SEED,
                            total_steps=3 * ROLL,
                            stage_budgets={"standing": ROLL}, curriculum=cur_a)
@@ -65,7 +69,7 @@ def test_resume_continuity_bit_exact(tmp_path):
     torch.manual_seed(SEED)
     actor_b = TanhGaussianActor(env_b.obs_dim, env_b.action_dim, seed=SEED)
     critic_b = Critic(env_b.obs_dim, seed=SEED)
-    cur_b = Curriculum(env_b)
+    cur_b = Curriculum(env_b, stages=stages)
     trainer_b = PPOTrainer(env_b, actor_b, critic_b, cfg, seed=SEED,
                            total_steps=1 * ROLL,
                            stage_budgets={"standing": ROLL}, curriculum=cur_b)
@@ -79,15 +83,16 @@ def test_resume_continuity_bit_exact(tmp_path):
                     trainer_state=trainer_b.rng_state(),
                     extra_meta={"curriculum": {"index": cur_b.index,
                                                "stage_id": cur_b.stage.id},
-                                "training_steps": trainer_b.total_valid_steps})
+                                "training_steps": trainer_b.total_valid_steps},
+                    curriculum_identity=identity(test_two_stage_ladder.id, cur_b.index))
     # after 1 standing-budget iteration the advance must already have happened
-    assert cur_b.stage.id == "controlled"
+    assert cur_b.stage.id == "test_hold"
 
     # ---- Run B2: fresh instance, restore EVERYTHING, continue to 3 iterations
     env_b2 = _env()
     ck = load_checkpoint(ck_path, env=env_b2)   # contract-fingerprint checked
     actor_b2, critic_b2 = ck["actor"], ck["critic"]
-    cur_b2 = Curriculum(env_b2)                  # binds standing first
+    cur_b2 = Curriculum(env_b2, stages=stages)   # binds standing first
     # counters, torch RNG, optimiser, curriculum stage — in the CLI's order
     trainer_b2 = PPOTrainer(env_b2, actor_b2, critic_b2, cfg, seed=SEED,
                             total_steps=3 * ROLL,
@@ -96,8 +101,8 @@ def test_resume_continuity_bit_exact(tmp_path):
     trainer_b2.opt_c = ck["optimizer_critic"]
     apply_rng(ck["rng"])
     trainer_b2.load_rng_state(ck["rng"])
-    cur_b2.select(int(ck["meta"]["curriculum"]["index"]))
-    assert cur_b2.stage.id == "controlled", "curriculum stage must restore"
+    cur_b2.select(int(ck["meta"]["curriculum_identity"]["stage_index"]))
+    assert cur_b2.stage.id == "test_hold", "curriculum stage must restore"
     trainer_b2.train()
 
     # ---- continuity assertions ------------------------------------------------
