@@ -138,9 +138,21 @@ def test_posture_kernel_ignores_the_commanded_joints():
     assert c1["posture_hold_k"] == c2["posture_hold_k"]
 
 
-# ------------------------------------------------------------------ the ladder is untouched by M-B10.1
+# ------------------------------------------------------------------ ladder v3 (M-B10.3) uses them on the arm stages
 
-def test_m7_pb_ladder_does_not_yet_use_the_kernel_forms():
+def test_m7_pb_v3_arm_stages_use_the_kernel_forms_and_their_values_are_valid():
     for s in cur.M7_PB_STAGES:
-        assert not set(s.phase.get("reward_coeffs", {})) & (set(KERNEL) | set(KERNEL_SCALE_KEYS)), s.id
+        co = s.phase.get("reward_coeffs", {})
+        if s.id in ("pb1_left_arm", "pb1_right_arm"):
+            assert set(KERNEL) | set(KERNEL_SCALE_KEYS) <= set(co), s.id
+            compute_reward(_ms(), np.zeros(15), np.zeros(15), co)        # validates keys and scales
+        else:
+            assert not set(co) & (set(KERNEL) | set(KERNEL_SCALE_KEYS)), s.id
     assert cur.M7_PB_LAUNCH_AUTHORISED is False and cur.M7_S1_LAUNCH_AUTHORISED is False
+
+
+def test_v3_bonus_per_step_is_bounded_by_the_sum_of_the_ratified_weights():
+    co = dict(next(s for s in cur.M7_PB_STAGES if s.id == "pb1_left_arm").phase["reward_coeffs"])
+    _, c = compute_reward(_full(), A2, A1, co, prev2_action=A0)
+    assert 0.0 <= sum(c[k] for k in KERNEL) <= co["posture_hold_k"] + co["root_anchor_k"] + co["action_d2_k"]
+    assert all(c[k] == 0.0 for k in ("posture_hold", "root_anchor", "action_d2"))

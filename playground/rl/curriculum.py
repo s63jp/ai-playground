@@ -209,11 +209,15 @@ _PB_PERTURB = {"joint_offsets": {j: [-0.05, 0.05] for j in (
     "head_roll", "left_hip", "left_knee", "left_ankle", "right_hip", "right_knee", "right_ankle", "waist_yaw")}}
 _PB_H = (-0.35, 0.35)
 
-# m7_pb ladder v2 (M-B9.2b): isolation reward coefficients for the ARM stages, ratified by the owner 2026-11-28
-# ("Ratify as proposed", M-B9.2_COEFFICIENT_RATIFICATION_REQUEST.md). Derived, not chosen: each term is sized so
-# run 1's measured behaviour (CAL v2, scripts/pb_reward_probe.py) costs f = 10 % of the per-episode positive reward.
-# limb_tracking stays at the S1-calibrated 2.0. The blocked leg stages are unchanged.
-_PB_ARM_ISOLATION = {"posture_hold": 0.19, "root_anchor": 10.0, "action_d2": 5.0}
+# m7_pb ladder v3 (M-B10.3): BOUNDED (kernel) isolation terms for the ARM stages, ratified by the owner 2026-11-28
+# ("Ratify as proposed", M-B10.2_KERNEL_RATIFICATION_REQUEST.md). v2 (M-B9.2b: quadratic posture_hold 0.19,
+# root_anchor 10, action_d2 5.0) made the per-step reward negative under exploration noise, so run 2 learned to fall
+# (M-B9.6). Derived, not chosen (CAL v2, scripts/pb_kernel_probe.py): scale s = run 1's mean quantity / ln 10;
+# weight w by the same f = 10 % rule. The quadratic forms are off (default 0). limb_tracking stays at the
+# S1-calibrated 2.0. The blocked leg stages are unchanged.
+_PB_ARM_ISOLATION = {"posture_hold_k": 0.28, "posture_hold_k_scale": 0.58,
+                     "root_anchor_k": 0.29, "root_anchor_k_scale": 0.014,
+                     "action_d2_k": 0.28, "action_d2_k_scale": 0.025}
 
 
 def _pb_phase(group: str, targets: dict, assist_exempt=(), isolation=None) -> dict:

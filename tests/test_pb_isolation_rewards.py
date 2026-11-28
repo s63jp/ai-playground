@@ -137,21 +137,26 @@ def test_env_step_wires_the_measured_fields_and_a_t_minus_2():
     assert "self.prev2_action = None" in reset
 
 
-# ------------------------------------------------------------------ m7_pb ladder v2 (M-B9.2b)
+# ------------------------------------------------------------------ m7_pb ladder v3 (M-B10.3)
 
-RATIFIED = {"limb_tracking": 2.0, "posture_hold": 0.19, "root_anchor": 10.0, "action_d2": 5.0}
+RATIFIED = {"limb_tracking": 2.0,
+            "posture_hold_k": 0.28, "posture_hold_k_scale": 0.58,
+            "root_anchor_k": 0.29, "root_anchor_k_scale": 0.014,
+            "action_d2_k": 0.28, "action_d2_k_scale": 0.025}
 
 
-def test_m7_pb_ladder_v2_carries_exactly_the_ratified_coefficients():
-    """Ratified 2026-11-28 (M-B9.2): the two arm stages carry exactly these coefficients; the blocked leg stages
-    keep limb_tracking only. v1 was ecbf4e6bb4e9; v2 is pinned here so any later change is a deliberate re-pin."""
+def test_m7_pb_ladder_v3_carries_exactly_the_ratified_coefficients():
+    """Ratified 2026-11-28 (M-B10.2): the two arm stages carry exactly the bounded kernel terms (the v2 quadratics
+    are off); the blocked leg stages keep limb_tracking only. v1 ecbf4e6bb4e9, v2 01dc32c758b9 (M-B9.2b);
+    v3 is pinned here so any later change is a deliberate re-pin."""
     by_id = {s.id: s for s in cur.M7_PB_STAGES}
     for sid in ("pb1_left_arm", "pb1_right_arm"):
         assert by_id[sid].phase["reward_coeffs"] == RATIFIED, sid
+        assert not set(by_id[sid].phase["reward_coeffs"]) & set(NEW), sid
     for sid in ("pb1_left_leg", "pb1_right_leg"):
         assert by_id[sid].phase["reward_coeffs"] == {"limb_tracking": 2.0}, sid
         assert by_id[sid].env_ready is False
-    assert cp.ladder_fingerprint(cp.resolve_ladder("m7_pb").stages).startswith("01dc32c758b9")
+    assert cp.ladder_fingerprint(cp.resolve_ladder("m7_pb").stages).startswith("22bb8d82a6a4")
     assert cur.M7_PB_LAUNCH_AUTHORISED is False and cur.M7_S1_LAUNCH_AUTHORISED is False
 
 
