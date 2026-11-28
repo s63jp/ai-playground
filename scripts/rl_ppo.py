@@ -341,7 +341,7 @@ def cmd_train(a):
                             "curriculum": {"index": cur.index, "stage_id": cur.stage.id}},
                 curriculum_identity=policy.make_identity(
                     ladder, cur.index, policy.gate_evidence_from_trainer(trainer)))
-            return {"path": cp["path"], "content_sha256": cp["content_sha256"]}
+            return {"path": cp["path"], "content_sha256": cp["content_sha256"], "training_steps": steps}
 
         gate = PBGate(out, actor=actor, stage_gates=PB_STAGE_GATES,
                       stage_phases={s.id: dict(s.phase) for s in ladder.stages},
@@ -468,8 +468,9 @@ def cmd_train(a):
         "rollout_rejections": trainer.rollout_rejections,
         # every gate evaluation, pass or fail (full verdicts are in gate_log.jsonl)
         "gate_events": ([{"stage_id": r["stage_id"], "passed": r["passed"],
-                          "training_steps": r["training_steps"],
-                          "protocol_sha256": r["protocol_sha256"],
+                          "training_steps": r.get("training_steps"),
+                          "protocol_sha256": r.get("protocol_sha256"),
+                          "status": r.get("status"),
                           "checkpoint": (r.get("checkpoint") or {}).get("path"),
                           "brain_uid": r.get("brain_uid")} for r in trainer.gate_events]
                         if gate is not None else None),

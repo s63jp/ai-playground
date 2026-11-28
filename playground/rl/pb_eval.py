@@ -268,7 +268,9 @@ class PBGate:
             f.write(json.dumps(rec, sort_keys=True) + "\n")
         return {"passed": rec["status"] == "dev_passed", "stage_id": stage_id, "gate_id": gate_id,
                 "status": rec["status"], "protocol_sha256": rec["protocol_sha256"],
-                "checkpoint_content_sha256": rec["checkpoint_content_sha256"], "metrics": rec["worst_case"]}
+                "checkpoint_content_sha256": rec["checkpoint_content_sha256"], "metrics": rec["worst_case"],
+                # the keys the training CLI's result summary reads for every gate event (S1 and PB alike)
+                "training_steps": ck.get("training_steps"), "checkpoint": {"path": ck["path"]}}
 
 
 def confirm_condition_fn(gate_id: str, actor, *, phase: dict, env=None):
