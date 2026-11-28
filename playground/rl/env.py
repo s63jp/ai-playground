@@ -225,6 +225,10 @@ class LocoEnv:
         self._reset_perturbation = None   # validated spec dict, or None
         self._condition = None            # (descriptor fingerprint, instance), or None
         self._last_perturbation = None    # the instance applied at the last reset
+        # ---- M-B6.3 (Phase B, D4 option (a)): opt-in assist exemption. Joints
+        # named here keep the policy's own PD target under upright_assist.
+        # Empty ⇒ the assist loop behaves exactly as before. ----
+        self._assist_exempt = frozenset()
 
         self._target_point = None   # env-side target point, metres world xyz
         self._upright_window = deque(maxlen=25)  # stability window (decisions)
@@ -698,6 +702,17 @@ class LocoEnv:
             self._reset_perturbation = validate_spec(phase['reset_perturbation'], self.joint_names)
         else:
             self._reset_perturbation = None
+        if 'assist_exempt' in phase:
+            # M-B6.3 (D4 option (a)): opt-in, non-cumulative, v4 only.
+            if self._is_v3:
+                raise ValueError("phase 'assist_exempt' requires contract version 4")
+            ex = phase['assist_exempt']
+            assisted = ("spine_L2", "left_hip", "right_hip", "left_knee", "right_knee")
+            if not isinstance(ex, (list, tuple)) or any(n not in assisted for n in ex):
+                raise ValueError(f"assist_exempt must list assisted joints only: {assisted}")
+            self._assist_exempt = frozenset(ex)
+        else:
+            self._assist_exempt = frozenset()
         if 'max_steps' in phase:
             self.max_steps = int(phase['max_steps'])
 
@@ -858,6 +873,8 @@ class LocoEnv:
         if self.upright_assist > 0.0:
             w = min(1.0, float(self.upright_assist))
             for name in ("spine_L2", "left_hip", "right_hip", "left_knee", "right_knee"):
+                if name in self._assist_exempt:
+                    continue
                 if name in self._last_targets:
                     blended = (1.0 - w) * self._last_targets[name]
                     kp, kd = self._gains.get(name, (15.0, 1.5))

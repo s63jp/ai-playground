@@ -178,3 +178,15 @@ def test_probe_p2_path_is_explicit(tmp_path):
         mod.resolve_p2_path(["--p2", str(tmp_path / "missing.json")], {})
     with pytest.raises(SystemExit):
         mod.resolve_p2_path(["--p2"], {})
+
+
+# ------------------------------------------------------------------ M-B6.3: assist exemption (static checks only)
+
+def test_assist_exempt_is_opt_in_and_non_cumulative():
+    tree = _env_tree()
+    assert "self._assist_exempt = frozenset()" in ast.unparse(_method(tree, "__init__"))
+    sp = ast.unparse(_method(tree, "set_phase"))
+    assert "if 'assist_exempt' in phase:" in sp and sp.count("self._assist_exempt = frozenset()") == 1
+    step = ast.unparse(_method(tree, "step"))
+    loop = step[step.index("if self.upright_assist > 0.0:"):]
+    assert "if name in self._assist_exempt:" in loop and "continue" in loop.split("_assist_exempt:")[1][:40]

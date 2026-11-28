@@ -74,7 +74,7 @@ def standing_phase(assist):
             "target_velocity": [0.0, 0.0, 0.0]}
 
 
-def stage_phase(stage_id, assist, shuffle):
+def stage_phase(stage_id, assist, shuffle, targets=None, assist_exempt=None):
     import copy
 
     from playground.rl.curriculum import M7_S1_STAGES
@@ -82,6 +82,11 @@ def stage_phase(stage_id, assist, shuffle):
     ph = copy.deepcopy(dict(st.phase))
     ph["upright_assist"] = float(assist)
     ph["command_schedule"] = {**ph["command_schedule"], "shuffle": bool(shuffle)}
+    if targets is not None:                       # M-B6.4 (D4 a): per-joint target override
+        ph["command_schedule"]["targets_rad"] = {**ph["command_schedule"]["targets_rad"],
+                                                 **{j: tuple(v) for j, v in targets.items()}}
+    if assist_exempt:
+        ph["assist_exempt"] = list(assist_exempt)
     return ph
 
 
@@ -130,6 +135,8 @@ def run_episode(env, controller, steps, head_body, qstar_fn=None, actor=None):
             a = ref_action(env, qs)
         elif controller == "zero":
             a = np.zeros(env.action_dim, dtype=np.float32)
+        elif controller == "untrained_stochastic":
+            a = np.asarray(actor.sample(obs)[0], dtype=np.float32)
         else:
             a = np.asarray(actor.deterministic_action(obs), dtype=np.float32)
         obs, _r, term, _trunc, info = env.step(a)
@@ -448,7 +455,7 @@ def generate_cal(out, log, scale, env):
     return descs
 
 
-def episode_metrics(tr, idxs, dt, env, q_rest=None):
+def episode_metrics(tr, idxs, dt, env, q_rest=None, max_lag=10):
     from playground.rl import capability_metrics as cm
     q, qs, a = tr["q"], tr["qstar"], tr["a"]
     out = {"windows": len(q), "fallen": tr["fallen"], "terminated": tr["terminated"],
@@ -467,7 +474,7 @@ def episode_metrics(tr, idxs, dt, env, q_rest=None):
                 holds.append({"last30_mean": float(he[-30:].mean()), "last30_max": float(he[-30:].max()),
                               "last30_p95": float(np.percentile(he[-30:], 95)), "full_mean": float(he.mean())})
             if tw.stop - tw.start >= 5:
-                t = cm.transition_tracking(q[tw, i], qs[tw, i], dt, max_lag=10)
+                t = cm.transition_tracking(q[tw, i], qs[tw, i], dt, max_lag=max_lag)
                 trans.append({"rms": t.rms, "lag_windows": t.lag_windows, "lag_comp_rms": t.lag_compensated_rms})
                 old, new = qs[max(s0 - 1, 0), i], qs[min(s0 + seg - 1, len(e) - 1), i]
                 o = cm.overshoot(q[s0:min(s0 + seg, len(e)), i], old, new, delta_min=1e-6)
@@ -544,6 +551,127 @@ def p4(out, log):
     log["p4"] = {"episodes": len(records), "dt": dt}
 
 
+# ===================================================================================== M-B6.4 supplement
+
+CAL2_SET_ID = "cal-pb1-v2"
+SUPP_LAG = 29                                   # widened lag search (< the 30-window transition)
+LEG_TARGETS = {"left_leg": {"left_hip": (-0.35, 0.35), "left_knee": (-0.7, -0.35, 0.35, 0.7)},
+               "right_leg": {"right_hip": (-0.35, 0.35), "right_knee": (-0.7, -0.35, 0.35, 0.7)}}
+
+
+def p_supp_bitid(out, log):
+    """assist_exempt absent: current env vs de69976 env, bit for bit; then the exemption's physical effect."""
+    import importlib.util
+    src = subprocess.run(["git", "-C", str(ROOT), "show", "de69976:playground/rl/env.py"], capture_output=True,
+                         check=True).stdout
+    old_path = out / "_pre_mb63_env.py"
+    old_path.write_bytes(src)
+    spec = importlib.util.spec_from_file_location("playground.rl._env_pre_mb63", old_path)
+    mod = importlib.util.module_from_spec(spec); sys.modules[spec.name] = mod; spec.loader.exec_module(mod)
+    from playground.rl.curriculum import M7_S1_STAGES
+    from playground.rl.env import LocoEnv
+    seq = np.random.default_rng(11).uniform(-1, 1, size=(120, 15)).astype(np.float32)
+    cases = []
+    for label, phase in (("standing", dict(M7_S1_STAGES[0].phase)), ("m7_s1_left_leg", dict(M7_S1_STAGES[5].phase))):
+        for seed in (1, 424242):
+            tr = []
+            for e in (mod.LocoEnv(), LocoEnv()):
+                e.set_phase(phase); t = [e.reset(seed=seed).copy()]
+                for k in range(120):
+                    o, r, term, _tr, _ = e.step(seq[k])
+                    t.append(np.concatenate([o, [r], np.asarray(e.world.d.qpos, dtype=float)]))
+                    if term:
+                        break
+                tr.append(t)
+            cases.append({"phase": label, "seed": seed, "bit_identical": len(tr[0]) == len(tr[1]) and all(
+                np.array_equal(x, y) for x, y in zip(tr[0], tr[1], strict=True))})
+    old_path.unlink()
+    env = make_env(); head = find_head_body(env)
+    eff = {}
+    for ex in (None, ["left_hip"]):
+        ph = standing_phase(0.6)
+        if ex:
+            ph["assist_exempt"] = ex
+        env.set_phase(ph); env.reset(seed=P2_SEED)
+        idx = env.joint_names.index("left_hip")
+        tr = run_episode(env, "reference", P2_SETTLE + S1_TRANS + S1_HOLD, head,
+                         ramp_hold_qstar(idx, 0.35, P2_SETTLE, S1_TRANS))
+        eff["exempt" if ex else "assisted"] = _hold_summary(tr, idx, P2_SETTLE)["last30_q_mean"] / 0.35
+    log["supp_bitid"] = {"cases": cases, "all_identical": all(c["bit_identical"] for c in cases),
+                         "left_hip_achieved_fraction_at_w0.6": eff}
+    print("supp bit-identity", log["supp_bitid"])
+
+
+def p_supp(out, log):
+    """cal-pb1-v2 (fresh draw, same distribution as v1): arm triad re-check on separate data, leg reference under
+    D4 option (a), widened lag search, stochastic-policy M5 floor."""
+    import torch
+
+    from playground.rl import pb_evidence as ev
+    from playground.rl.conditions import sample_reset_perturbation
+    from playground.rl.ppo import TanhGaussianActor
+    from playground.rl.rewards import LIMB_GROUPS
+    torch.manual_seed(POLICY_SEED)
+    env = make_env(); head = find_head_body(env)
+    dt = float(env.action_repeat) * float(env.world.m.opt.timestep)
+    scale = 0.05
+    spec = p5_spec(scale, env.joint_names)
+    dist = {"reset_perturbation": {k: {j: list(r) for j, r in v.items()} for k, v in spec.items()},
+            "scale_rad": scale, "command_plan": "S1 group schedule, shuffle=True; legs per D4 (a): hips +-0.35, "
+            "knees +-0.35/+-0.7, commanded leg joints assist-exempt", "n_per_gate": N_CAL}
+    spec_sha, gen_sha = ev.sha256_bytes(ev.canonical_json(dist)), sha_file(__file__)
+    descs = []
+    for gi, (gate, stage) in enumerate(GATES.items()):
+        for i in range(N_CAL):
+            idx = gi * N_CAL + i
+            seed = ev.H("cal", CAL2_SET_ID, idx)
+            descs.append(_desc(ev, CAL2_SET_ID, idx, seed, sample_reset_perturbation(seed, spec),
+                               {"gate": gate, "stage": stage, "shuffle": True, "plan_seed": seed % (2 ** 32)},
+                               spec_sha, gen_sha))
+    raw = ev.canonical_json(descs)
+    (out / "CAL_cal-pb1-v2_descriptors.json").write_bytes(raw)
+    (out / "CAL_cal-pb1-v2_distribution.json").write_bytes(ev.canonical_json(dist))
+    commit = {"format": ev.COMMITMENT_FORMAT, "set_id": CAL2_SET_ID, "family": "cal", "count": len(descs),
+              "distribution_spec_sha256": spec_sha, "generator_sha256": gen_sha,
+              "descriptor_file_sha256": ev.sha256_bytes(raw), "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
+              "approval_ref": "M-B7.1_RECORD.md A6 (owner: 'Accept all', 2026-11-28)",
+              "fingerprints": [ev.fingerprint(d) for d in descs]}
+    assert ev.validate_commitment(commit) == []
+    (out / "CAL_cal-pb1-v2_commitment.json").write_text(json.dumps(commit, indent=1), encoding="utf-8")
+    v1 = json.loads(Path(r"C:\Users\jamie\pb_calibration\mb6_20261127\run_b_probes\CAL_cal-pb1-v1_commitment.json")
+                    .read_text(encoding="utf-8"))
+    overlap = len(set(commit["fingerprints"]) & set(v1["fingerprints"]))
+    actor = TanhGaussianActor(len(env._get_obs()), env.action_dim, hidden=POLICY_HIDDEN, seed=POLICY_SEED)
+    tdir = out / "traces"; tdir.mkdir()
+    records = []
+    for d in descs:
+        gate, stage = d["command_plan"]["gate"], d["command_plan"]["stage"]
+        group = stage.replace("m7_s1_", "")
+        idxs = [i for i in LIMB_GROUPS[group] if env.joint_names[i] not in ("left_ankle", "right_ankle")]
+        is_leg = group in LEG_TARGETS
+        ctrls = ("reference", "zero", "untrained") + (() if is_leg else ("untrained_stochastic",))
+        q_rest = None
+        for ctrl in ctrls:
+            env.set_phase(stage_phase(stage, 0.6, True, LEG_TARGETS.get(group),
+                                      list(LEG_TARGETS[group]) if is_leg else None))
+            env.set_condition(d)
+            env.reset(seed=d["command_plan"]["plan_seed"])
+            tr = run_episode(env, ctrl, 400, head, schedule_qstar, actor)
+            if ctrl == "reference":
+                q_rest = tr["q"].mean(axis=0)
+            m = episode_metrics(tr, idxs, dt, env, q_rest, max_lag=SUPP_LAG)
+            records.append({"gate": gate, "index": d["index"], "assist": 0.6, "controller": ctrl,
+                            "assist_exempt": list(LEG_TARGETS[group]) if is_leg else [], **m})
+            np.savez_compressed(tdir / f"{gate}_{d['index']:03d}_{ctrl}.npz",
+                                **{k: v for k, v in tr.items() if isinstance(v, np.ndarray)})
+        print("supp", gate, d["index"], "done")
+    env.set_condition(None)
+    (out / "SUPP_band_inputs.json").write_text(json.dumps({"dt": dt, "max_lag": SUPP_LAG, "records": records},
+                                                          indent=1), encoding="utf-8")
+    log["supp"] = {"episodes": len(records), "cal_v2_sha": commit["descriptor_file_sha256"],
+                   "fingerprint_overlap_with_v1": overlap}
+
+
 # ===================================================================================== main
 
 def main(argv=None):
@@ -567,7 +695,7 @@ def main(argv=None):
                                                      "playground/rl/capability_metrics.py", "scripts/pb_calibration.py",
                                                      "scripts/pb_run_guard.py", "playground/world/physics.py")},
            "config_sha": config_hash(load_config()), "parts": parts, "python": sys.version}
-    funcs = {"speed": p_speed, "bitid": p_bitid, "p1": p1, "p2": p2, "p6": p6, "p5": p5, "p4": p4}
+    funcs = {"supp_bitid": p_supp_bitid, "supp": p_supp, "speed": p_speed, "bitid": p_bitid, "p1": p1, "p2": p2, "p6": p6, "p5": p5, "p4": p4}
     try:
         for p in parts:
             t0 = time.perf_counter()
