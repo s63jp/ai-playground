@@ -3,3 +3,7 @@
 # so SHA-256 hashes of these files are identical on every machine and in CI.
 # Textual diffs still work with -text.
 baselines/** -text
+
+# Phase B sealed artefacts (bands, protocols, DEV sets, commitments): their SHA-256 values are sealed,
+# so the bytes must never be converted on checkout.
+pb_sealed/** -text
