@@ -297,8 +297,17 @@ def test_modes_and_replays(need_ckpt, tmp_path):
                 sess.playback_control("pause")
                 if not wait_state(sess, "paused", 5):
                     continue
-                if sess._tap._decision < 1:      # parked at a fresh episode
-                    sess.playback_control("resume")
+                # `state == "paused"` is set by the control call at once, but the
+                # decision loop parks only at its NEXT decision check: a pause
+                # landing in an episode's last decision finishes that episode
+                # and parks at the next one's start. Verify the park itself:
+                # the decision counter must hold still for longer than one
+                # decision window (0.4 s here) and sit strictly mid-episode.
+                time.sleep(1.0)
+                d_parked = sess._tap._decision
+                time.sleep(0.6)
+                if not (1 <= d_parked < 6 and sess._tap._decision == d_parked):
+                    sess.playback_control("resume")   # not parked mid-episode
                     continue
                 n0 = len(sess._episode_records)
                 sess.playback_control("reset")
