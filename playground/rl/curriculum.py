@@ -209,11 +209,17 @@ _PB_PERTURB = {"joint_offsets": {j: [-0.05, 0.05] for j in (
     "head_roll", "left_hip", "left_knee", "left_ankle", "right_hip", "right_knee", "right_ankle", "waist_yaw")}}
 _PB_H = (-0.35, 0.35)
 
+# m7_pb ladder v2 (M-B9.2b): isolation reward coefficients for the ARM stages, ratified by the owner 2026-11-28
+# ("Ratify as proposed", M-B9.2_COEFFICIENT_RATIFICATION_REQUEST.md). Derived, not chosen: each term is sized so
+# run 1's measured behaviour (CAL v2, scripts/pb_reward_probe.py) costs f = 10 % of the per-episode positive reward.
+# limb_tracking stays at the S1-calibrated 2.0. The blocked leg stages are unchanged.
+_PB_ARM_ISOLATION = {"posture_hold": 0.19, "root_anchor": 10.0, "action_d2": 5.0}
 
-def _pb_phase(group: str, targets: dict, assist_exempt=()) -> dict:
+
+def _pb_phase(group: str, targets: dict, assist_exempt=(), isolation=None) -> dict:
     ph = {"gravity_scale": 1.0, "upright_assist": 0.6, "max_steps": 400,
           "target_velocity": [0.0, 0.0, 0.0],
-          "reward_coeffs": {"limb_tracking": _M7_S1_W},
+          "reward_coeffs": {"limb_tracking": _M7_S1_W, **(isolation or {})},
           "commands": {"mask": (1, 0, 0, 0), "limb_group": group},
           "command_schedule": {"group": group, "targets_rad": targets, "shuffle": True,
                                "hold_windows": 120, "transition_windows": 30},
@@ -226,9 +232,10 @@ def _pb_phase(group: str, targets: dict, assist_exempt=()) -> dict:
 M7_PB_STAGES = (
     Stage("pb1_left_arm", "PB1 left arm (G-PB1-LA)", "Independent control of the left arm: holds and transitions "
           "with the other limbs isolated.", 200_000,
-          _pb_phase("left_arm", {"left_shoulder": _M7_T, "left_elbow": _M7_T}), True),
+          _pb_phase("left_arm", {"left_shoulder": _M7_T, "left_elbow": _M7_T}, isolation=_PB_ARM_ISOLATION), True),
     Stage("pb1_right_arm", "PB1 right arm (G-PB1-RA)", "Independent control of the right arm.", 200_000,
-          _pb_phase("right_arm", {"right_shoulder": _M7_T, "right_elbow": _M7_T}), True),
+          _pb_phase("right_arm", {"right_shoulder": _M7_T, "right_elbow": _M7_T}, isolation=_PB_ARM_ISOLATION),
+          True),
     Stage("pb1_left_leg", "PB1 left leg (G-PB1-LL)", "Blocked: no valid leg reference controller (S-4).",
           200_000, _pb_phase("left_leg", {"left_hip": _PB_H, "left_knee": _M7_T, "left_ankle": _M7_N},
                              ("left_hip", "left_knee")), False),
