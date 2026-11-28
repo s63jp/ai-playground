@@ -1,6 +1,6 @@
 """Phase B script-mode run guard (M-B6.0). For SIM-class scripts: simulation is allowed, nothing else is.
 
-``install(allowed_root)`` must be called before any project import that could write. It installs:
+``install(allowed_root, *more_roots)`` must be called before any project import that could write. It installs:
 
   * a Python audit hook (``sys.addaudithook``; it cannot be removed once installed) that refuses
       - opening any file for writing / appending / creating outside ``allowed_root``,
@@ -27,6 +27,7 @@ class RunGuardRefused(PermissionError):
 class _Guard:
     def __init__(self):
         self.root: Path | None = None
+        self.roots: list[Path] = []
         self.trips: list[str] = []
         self.installed = False
 
@@ -35,7 +36,7 @@ class _Guard:
             p = Path(os.fsdecode(path)).resolve()
         except (TypeError, ValueError, OSError):
             return False
-        return p == self.root or self.root in p.parents
+        return any(p == r or r in p.parents for r in self.roots)
 
     def refuse(self, what: str):
         self.trips.append(what)
@@ -92,11 +93,13 @@ def _patch_training():
                 setattr(mod, name, wire)
 
 
-def install(allowed_root) -> _Guard:
+def install(allowed_root, *more_roots) -> _Guard:
+    """Writes are allowed only inside ``allowed_root`` and any ``more_roots`` (each must already exist)."""
     if GUARD.installed:
         raise RuntimeError("run guard already installed")
     sys.dont_write_bytecode = True
     GUARD.root = Path(allowed_root).resolve()
+    GUARD.roots = [Path(r).resolve() for r in (allowed_root, *more_roots)]
     sys.addaudithook(_hook)
     _patch_training()
     GUARD.installed = True
