@@ -1,0 +1,15 @@
+{
+ "created_at": "2026-11-28T14:33:49",
+ "generator_sha256": "109b2aba420b79cd67e087027b418ab271a4a9ffaf941965bde6e09baf073f03",
+ "band_proposal_sha256": "7e3909f40af174893fd5d170075c741646572e890d2e52d40646806572357924",
+ "files": {
+  "bands/G-PB1-LA.bands.json": "d865ad289167bd44d9b7d546bf677b985e3e80ab2758f0e8b255495bc7886cbd",
+  "bands/G-PB1-RA.bands.json": "57d8d08d0f893fe861d4d87b14b20f6f8e0c68a5ca3aecd5e661861a6eed4e55",
+  "commitments/dev-pb1-arms-v1.json": "e0d9597e9b59793ce0ad777458c28395df642df2507e09bdff99bff7198a4787",
+  "dev/dev-pb1-arms-v1.descriptors.json": "4605d3e1f189fcabf15b9e0c58f54797b2ae6fc02d61279eb72af2d48e4cc5ef",
+  "dev/dev-pb1-arms-v1.distribution.json": "e870d3d89d79afc6caa09cc7f43298f02f5f1801e181925ea360bce603a7e56c",
+  "protocols/G-PB1-LA.protocol.json": "2396c076e2a81f2857f3cb28befd0f24dee950eff5070fa3327fc9451ee01e84",
+  "protocols/G-PB1-RA.protocol.json": "b35dd2030c54b18c493f2643fc2b787fb8fbb4973b457faf1df3ca9f97211afb"
+ },
+ "guard_trips": []
+}

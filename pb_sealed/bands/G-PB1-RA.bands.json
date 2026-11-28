@@ -1,0 +1,46 @@
+{
+ "format": "pb_gate_bands/1",
+ "gate_id": "G-PB1-RA",
+ "higher_is_better": {
+  "M8_chest_up_z_min": 0.9958072521951511,
+  "M8_head_up_z_min": 0.9926752076760019
+ },
+ "lower_is_better": {
+  "M1_steady_abs_err_max_rad": 0.19675643014051736,
+  "M2_lag_compensated_rms_rad": 0.2616889173221683,
+  "M3_overshoot_fraction": 0.3600284596368683,
+  "M5a_jerk_rms": 44.23059712734521,
+  "M5b_acc_rms": 3.3177403901379074,
+  "M5c_action_rate_rms": 0.7764700348322902,
+  "M5d_action_d2_rms": 9.772105908415526,
+  "M5e_oscillation_per_s": 1.0,
+  "M5f_action_at_limit_fraction": 0.01,
+  "M5g_torque_saturation_fraction": 0.01,
+  "M6_uncommanded_max_abs_dev_rad": 0.17492924949571736,
+  "M7_com_excursion_m": 0.10511258866833556,
+  "M7_root_xy_displacement_m": 0.11411999565869246,
+  "M7_torso_angvel_rms": 0.004646000006060381,
+  "M7_waist_yaw_abs_max_rad": 0.09478096553895231,
+  "M9_falls_or_terminations": 0
+ },
+ "noise_floor_check": {
+  "M5a_band_above_floor": true,
+  "M5a_floor": 7.3,
+  "M5c_floor": 0.0,
+  "M5d_floor": 0.0
+ },
+ "provenance": {
+  "cal_commitments": [
+   "de7e5fbc83573578f88946109b239803d871dd66b80f830a21025426947a0945",
+   "c8b2f1c9db2232e747e731654ce12dc9fdaf3cd252539e65856abdf229144dee"
+  ],
+  "derived_on": "cal-pb1-v1 (reference worst x 2.0)",
+  "proposal_file": "C:\\Users\\jamie\\pb_calibration\\mb6_20261127\\run_d_armfix\\BAND_PROPOSAL.json",
+  "ratification": "M-B7.2_BAND_RATIFICATION_REQUEST.md (owner: 'Ratify as proposed', 2026-11-28); M1 margin: M-B7.1_RECORD.md A3",
+  "validated_on": "cal-pb1-v2"
+ },
+ "rules": {
+  "M2_lag": "reported only, not banded",
+  "M4": "every target change settles within its segment (band = M1 band, H = 5); time reported"
+ }
+}

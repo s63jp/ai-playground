@@ -1,0 +1,63 @@
+{
+ "aggregation": "per joint; worst over commanded joints; worst case over episodes (rule R)",
+ "dev_set_id": "dev-pb1-arms-v1",
+ "dev_set_sha256": "4605d3e1f189fcabf15b9e0c58f54797b2ae6fc02d61279eb72af2d48e4cc5ef",
+ "env": {
+  "action_repeat": 10,
+  "assist_exempt": [],
+  "command_schedule": {
+   "group": "right_arm",
+   "hold_windows": 120,
+   "shuffle": true,
+   "targets_rad": [
+    -0.7,
+    -0.35,
+    0.35,
+    0.7
+   ],
+   "transition_windows": 30
+  },
+  "contract_version": 4,
+  "dt": 0.02,
+  "target_velocity": [
+   0.0,
+   0.0,
+   0.0
+  ],
+  "timestep": 0.002,
+  "upright_assist": 0.6
+ },
+ "episodes": 24,
+ "evaluator": "pb_eval",
+ "evaluator_version": "1",
+ "format": "pb_gate_protocol/1",
+ "gate_id": "G-PB1-RA",
+ "limb_group": "right_arm",
+ "max_steps": 400,
+ "parameters": {
+  "m3_delta_min_rad": 0.1,
+  "m4_band_rad": 0.19675643014051736,
+  "m4_hold_windows": 5,
+  "m5e_hysteresis_rad": 0.09837821507025868,
+  "m5f_epsilon": 0.02,
+  "m6_excluded_joints": [
+   "left_ankle",
+   "right_ankle",
+   "waist_yaw"
+  ],
+  "m6_rest": "reference controller mean on the same condition",
+  "m7_com": "env full-body COM (mass-weighted xipos)"
+ },
+ "policy_mode": "deterministic",
+ "regression_battery": "SND (standing retention) only for the first PB1 gate",
+ "stage_id": "m7_s1_right_arm",
+ "windows": {
+  "first_segment_excluded_for_m2_m3": true,
+  "hold": 120,
+  "m1_steady_last": 30,
+  "m2_max_lag": 60,
+  "m2_window": "transition + following hold (150)",
+  "segment": 150,
+  "transition": 30
+ }
+}
