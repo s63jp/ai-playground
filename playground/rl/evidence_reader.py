@@ -60,6 +60,8 @@ class Inputs:
     checkpoint_identity: Callable[[str], dict | None] | None = None  # brain_uid -> {checkpoint_content_sha256, actor_sha256}
     ladder_resolver: Callable[[str], object] | None = None          # continuation_policy.resolve_ladder
     ladder_fingerprint: Callable[[object], str] | None = None       # continuation_policy.ladder_fingerprint
+    checkpoint_of: Callable[[str], dict | None] | None = None       # brain_uid -> {checkpoint_content_sha256,
+                                                                    #  actor_sha256} of its registered artefact
 
 
 @dataclass
@@ -131,16 +133,19 @@ def _bands_shas(files) -> set:
 # ------------------------------------------------------------------------------------- validation
 
 
-def _check_dev_record(r: dict, inp: Inputs, commits: dict, bands: set) -> tuple[str | None, list[str]]:
-    """Return (status_or_None, reasons). None status = the record is usable as dev evidence."""
+def _check_dev_record(r: dict, inp: Inputs, commits: dict, bands: set,
+                      subject: str | None = None) -> tuple[str | None, list[str]]:
+    """Return (status_or_None, reasons). None status = the record is usable as dev evidence. ``subject`` is the
+    registered brain the record is being read for (defaults to the record's own brain_uid)."""
+    subject = subject or r.get("brain_uid")
     errs = validate_gate_result(r)
     if errs:
         return "invalid", [f"schema: {e}" for e in errs]
     # 2. brain registered, manifest verifies, subject matches
-    rec = inp.brain_lookup(r["brain_uid"]) if inp.brain_lookup else None
+    rec = inp.brain_lookup(subject) if inp.brain_lookup else None
     if not rec or rec.get("status") != "ok":
         return "invalid", ["brain not registered or manifest does not verify"]
-    if rec.get("brain_uid") not in (None, r["brain_uid"]):
+    if rec.get("brain_uid") not in (None, subject):
         return "invalid", ["subject does not match the manifest"]
     # 3. curriculum identity
     try:
@@ -162,7 +167,11 @@ def _check_dev_record(r: dict, inp: Inputs, commits: dict, bands: set) -> tuple[
     if (r["evaluator"], r["evaluator_version"]) not in inp.known_evaluators:
         return "invalid", ["unknown evaluator version"]
     # 5. actor and checkpoint identity
-    ident = inp.checkpoint_identity(r["brain_uid"]) if inp.checkpoint_identity else None
+    ident = None
+    if inp.checkpoint_of:
+        ident = inp.checkpoint_of(subject)
+    if ident is None and inp.checkpoint_identity:
+        ident = inp.checkpoint_identity(subject)
     if not ident or ident.get("checkpoint_content_sha256") != r["checkpoint_content_sha256"] \
             or ident.get("actor_sha256") != r["actor_sha256"]:
         return "invalid", ["actor or checkpoint content SHA does not match the brain"]
@@ -199,11 +208,14 @@ def read_evidence(inp: Inputs, gate_ids: Iterable[str], brain_uids: Iterable[str
         confirms = _confirmation_records(inp, b)
         for g in gate_ids:
             st = GateStatus(b, g)
-            mine = sorted((r for r in records if r.get("brain_uid") == b and r.get("gate_id") == g),
+            ck = (inp.checkpoint_of(b) or {}) if inp.checkpoint_of else {}
+            mine = sorted((r for r in records if r.get("gate_id") == g and (
+                r.get("brain_uid") == b or (ck.get("checkpoint_content_sha256")
+                                            and r.get("checkpoint_content_sha256") == ck["checkpoint_content_sha256"]))),
                           key=lambda r: str(r.get("created_at")))
             valid_dev, bad = [], []
             for r in mine:
-                status, reasons = _check_dev_record(r, inp, commits, bands)
+                status, reasons = _check_dev_record(r, inp, commits, bands, subject=b)
                 if status is None:
                     valid_dev.append(r)
                 else:
@@ -271,4 +283,22 @@ def default_inputs(brains_root: Path, **kw) -> Inputs:
     reg = BrainRegistry(Path(brains_root))
     return Inputs(mg_records=lambda uid: list_evaluations(brains_root, brain_uid=uid),
                   brain_lookup=reg.get, ladder_resolver=cp.resolve_ladder,
-                  ladder_fingerprint=cp.ladder_fingerprint, **kw)
+                  ladder_fingerprint=cp.ladder_fingerprint,
+                  checkpoint_of=lambda uid: checkpoint_identity_of_brain(reg, uid), **kw)
+
+
+def checkpoint_identity_of_brain(registry, brain_uid: str) -> dict | None:
+    """{checkpoint_content_sha256, actor_sha256} of a registered rl_checkpoint brain, read from the artefact's JSON
+    (its content seal and the gate-time ``meta.actor_sha256``). Reads only; never loads weights into a model."""
+    rec = registry.get(brain_uid)
+    if not rec or rec.get("status") != "ok" or rec.get("brain_type") != "rl_checkpoint" or not rec.get("artefact_path"):
+        return None
+    path = Path(registry.root).parent / rec["artefact_path"]
+    try:
+        body = _read_json(path)
+    except (OSError, ValueError):
+        return None
+    actor = (body.get("meta") or {}).get("actor_sha256")
+    if not isinstance(actor, str):
+        return None
+    return {"checkpoint_content_sha256": body.get("content_sha256"), "actor_sha256": actor}

@@ -43,6 +43,11 @@ def phase_b_curriculum(cfg: dict | None = None) -> dict:
     capability status. Nothing here is consulted by decide()."""
     cfg = cfg or {}
     pb = dict(cfg.get("phase_b") or {})
+    sealed = ROOT / "pb_sealed"
+    pb.setdefault("commitments", sorted(str(p) for p in (sealed / "commitments").glob("*.json")))
+    pb.setdefault("bands", sorted(str(p) for p in (sealed / "bands").glob("*.json")))
+    pb.setdefault("known_evaluators", [["pb_eval", "1"]])
+    pb.setdefault("gate_logs", sorted(str(p) for p in (ROOT / "experiments" / "rl").glob("pb_*/gate_log.jsonl")))
     root = brains_default_root(cfg)
     inputs = default_inputs(root, gate_logs=[Path(p) for p in pb.get("gate_logs", [])],
                             commitment_files=[Path(p) for p in pb.get("commitments", [])],

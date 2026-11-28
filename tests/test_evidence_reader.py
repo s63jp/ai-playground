@@ -217,3 +217,44 @@ def test_studio_phase_b_block_reports_absent_and_creates_nothing(cfg, tmp_path):
     assert [g["gate_id"] for g in out["gates"] if g["terminal"]] == ["G-PB8-SUST"]
     assert not out["pb0_readiness"]["ready"]
     assert "pending pass" not in json.dumps(out)
+
+
+# ------------------------------------------------------------------ M-B7.6a (G1-G3)
+
+def test_reader_validates_the_real_sealed_artefacts():
+    sealed = ROOT / "pb_sealed"
+    inp = er.Inputs(commitment_files=sorted((sealed / "commitments").glob("*.json")),
+                    bands_files=sorted((sealed / "bands").glob("*.json")))
+    out = er.read_evidence(inp, ["G-PB1-LA"], [BRAIN])
+    assert out["problems"] == [] and out["statuses"][0]["status"] == "absent"
+
+
+def test_run_subject_record_is_credited_to_the_registered_checkpoint(tmp_path):
+    reg_uid = "223e4567-e89b-42d3-a456-426614174000"
+    inp, bsha = _inputs(tmp_path, brain_lookup=lambda uid: {"status": "ok", "brain_uid": uid} if uid == reg_uid
+                        else None, checkpoint_identity=None,
+                        checkpoint_of=lambda uid: ({"checkpoint_content_sha256": SHA_CKPT, "actor_sha256": SHA_ACTOR}
+                                                   if uid == reg_uid else None))
+    inp.gate_logs = [_log(tmp_path, _rec(bsha, brain_uid="run:pb_pb1_left_arm_1"))]
+    st = er.read_evidence(inp, ["G-PB1-LA"], [reg_uid])["statuses"][0]
+    assert st["status"] == "dev_passed"
+    other = er.read_evidence(inp, ["G-PB1-LA"], [BRAIN])["statuses"][0]                  # a different brain
+    assert other["status"] == "absent"
+
+
+def test_checkpoint_identity_of_brain_reads_metadata_only(tmp_path):
+    brains = tmp_path / "brains"
+    brains.mkdir()
+    ck = tmp_path / "rl" / "run" / "gate.json"
+    ck.parent.mkdir(parents=True)
+    ck.write_text(json.dumps({"content_sha256": SHA_CKPT, "meta": {"actor_sha256": SHA_ACTOR}}))
+
+    class _Reg:
+        root = brains
+
+        def get(self, uid):
+            return {"status": "ok", "brain_type": "rl_checkpoint", "artefact_path": "rl/run/gate.json"}
+    ident = er.checkpoint_identity_of_brain(_Reg(), "u")
+    assert ident == {"checkpoint_content_sha256": SHA_CKPT, "actor_sha256": SHA_ACTOR}
+    ck.write_text(json.dumps({"content_sha256": SHA_CKPT, "meta": {}}))
+    assert er.checkpoint_identity_of_brain(_Reg(), "u") is None                           # fails closed

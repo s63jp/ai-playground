@@ -328,6 +328,7 @@ def cmd_train(a):
         (out / "gates").mkdir(parents=True, exist_ok=True)
 
         def _pb_gate_checkpoint(stage_id):
+            from playground.rl.gated_training import actor_state_sha256
             steps = trainer.total_valid_steps
             cp = save_checkpoint(
                 out / "gates" / f"gate_{stage_id}_{steps:09d}.json", actor=actor, critic=critic,
@@ -335,6 +336,7 @@ def cmd_train(a):
                 cfg_dict=ppo_cfg.as_dict(), seed=seed, trainer_state=trainer.rng_state(),
                 extra_meta={"stage": stage_id, "operation": op, "run": a.name, "training_steps": steps,
                             "origin": "Phase B gate evaluation (stage-boundary checkpoint)",
+                            "actor_sha256": actor_state_sha256(actor),
                             "stage_ladder": run_ladder,
                             "curriculum": {"index": cur.index, "stage_id": cur.stage.id}},
                 curriculum_identity=policy.make_identity(
