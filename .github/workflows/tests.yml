@@ -15,6 +15,9 @@ jobs:
         python: ["3.11", "3.12"]
     steps:
       - uses: actions/checkout@v4
+        with:
+          # full history: the playback tests extract historical rig XML from git objects (e.g. e7e81ac)
+          fetch-depth: 0
 
       - name: Set up Python ${{ matrix.python }}
         uses: actions/setup-python@v5

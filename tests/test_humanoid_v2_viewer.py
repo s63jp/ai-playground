@@ -90,9 +90,14 @@ def test_left_and_right_meshes_are_mirrored_and_distinct(bounds):
 
 def test_js_parity_suite_passes_against_python_retarget():
     node = _node()
+    # Older Node needs --experimental-default-type=module to load the ESM .js module the test imports; newer Node
+    # (22.12+) detects ESM syntax by itself and has dropped the flag ("bad option"), so fall back to no flag.
     res = subprocess.run(
         [node, "--experimental-default-type=module", "tests/js/humanoid_v2_math.test.mjs"],
         cwd=ROOT, capture_output=True, text=True, timeout=120)
+    if res.returncode != 0 and "bad option" in res.stderr:
+        res = subprocess.run([node, "tests/js/humanoid_v2_math.test.mjs"],
+                             cwd=ROOT, capture_output=True, text=True, timeout=120)
     out = res.stdout + res.stderr
     assert res.returncode == 0, out
     assert "PARITY ok: 7 frames, 245 mesh matrices" in out

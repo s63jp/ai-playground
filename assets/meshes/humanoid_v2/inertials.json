@@ -222,7 +222,7 @@
     }
   },
   "generator": "scripts/humanoid_v2_freeze_inertials.py",
-  "humanoid_asset_sha256": "c8f142f80e29ce16440abd4276bfcec0596fbabc2baa54541ababa07db17a84a",
+  "humanoid_asset_sha256": "5f70f3a36769581987226b5900b6866ab27701ed6840c8982c5bd3af8ef875a0",
   "purpose": "freeze legacy mass/inertia when humanoid_v2 visual meshes are attached",
   "source_model": "build_mjcf(cfg with agent_body.type=humanoid) at qpos0"
 }

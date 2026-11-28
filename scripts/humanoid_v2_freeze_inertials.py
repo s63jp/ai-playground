@@ -13,11 +13,9 @@ import tempfile
 REPO = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 sys.path.insert(0, REPO)
 
-import hashlib
-
 import mujoco
 from playground.config import load_config
-from playground.world.spec import HUMANOID_ASSET_PATH
+from playground.world.spec import HUMANOID_ASSET_PATH, humanoid_asset_digest
 from playground.world.physics import PhysicsWorld
 
 # Which bodies need freezing is DISCOVERED, not hardcoded: a body whose mass is
@@ -73,8 +71,7 @@ def main() -> int:
         print(f"{name:15s} mass={table[name]['mass']:9.6f} "
               f"ipos={table[name]['pos']} quat={table[name]['quat']} "
               f"I={table[name]['diaginertia']}")
-    with open(HUMANOID_ASSET_PATH, "rb") as fh:
-        digest = hashlib.sha256(fh.read()).hexdigest()
+    digest = humanoid_asset_digest()          # LF-normalised: identical on Windows and Linux checkouts
     doc = {
         "generator": "scripts/humanoid_v2_freeze_inertials.py",
         "purpose": "freeze legacy mass/inertia when humanoid_v2 visual meshes are attached",
