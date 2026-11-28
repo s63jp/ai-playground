@@ -1,0 +1,39 @@
+{
+ "created_at": "2026-11-28T14:39:56",
+ "generator_sha256": "27fe318f31229395ccee08e41f39dcc651b8687ca2f1831cfc65db2abed285b6",
+ "approval_ref": "M-B7.3 (owner: 'Proceed to M-B7.3', 2026-11-28); N per D10 p=0.05 (M-B7.1_RECORD.md A4)",
+ "public_fingerprints_checked": 144,
+ "sets": [
+  {
+   "gate": "G-PB1-LA",
+   "set_id": "confirm-pb1-la-v1",
+   "count": 59,
+   "commitment_file": "commitments/confirm-pb1-la-v1.json",
+   "commitment_sha256": "b4ee02772097d07d87228f6e823927dc595fbb3e27a56f7860b92bd56dd3c644"
+  },
+  {
+   "gate": "G-PB1-RA",
+   "set_id": "confirm-pb1-ra-v1",
+   "count": 59,
+   "commitment_file": "commitments/confirm-pb1-ra-v1.json",
+   "commitment_sha256": "fb0ce7dae924b2190a007ce7f89e6b5d6a906fce362ea330e9ce91fc995d5671"
+  }
+ ],
+ "attempts": [
+  {
+   "gate": "G-PB1-LA",
+   "set_id": "confirm-pb1-la-v1",
+   "overlap_with_cal_dev": 0,
+   "duplicates": 0,
+   "kept": true
+  },
+  {
+   "gate": "G-PB1-RA",
+   "set_id": "confirm-pb1-ra-v1",
+   "overlap_with_cal_dev": 0,
+   "duplicates": 0,
+   "kept": true
+  }
+ ],
+ "guard_trips": []
+}
