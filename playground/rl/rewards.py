@@ -91,14 +91,31 @@ DEFAULTS = {
     "posture_hold": 0.0,
     "root_anchor": 0.0,
     "action_d2": 0.0,
+    # ---- M-B10.1 bounded (kernel) forms of the same three quantities (owner decision on M-B9.6, R1) ----
+    # Each pays a BONUS in [0, w] per decision, so the per-step total cannot go negative through these terms
+    # while the episode continues (run 2's quadratic penalties made falling early pay off):
+    #   posture_hold_k  +w · exp(−mean_{j∉active group} q_j² / s)
+    #   root_anchor_k   +w · exp(−‖root_xy − episode start_xy‖² / s)
+    #   action_d2_k     +w · exp(−‖a_t − 2a_{t−1} + a_{t−2}‖² / s)
+    # Same gates as the quadratic forms (gated off ⇒ 0.0, not w). The *_scale keys are config-only (s > 0, in the
+    # squared units of the quantity), like tracking_sigma.
+    "posture_hold_k": 0.0,
+    "posture_hold_k_scale": 1.0,
+    "root_anchor_k": 0.0,
+    "root_anchor_k_scale": 1.0,
+    "action_d2_k": 0.0,
+    "action_d2_k_scale": 1.0,
 }
+
+KERNEL_SCALE_KEYS = ("posture_hold_k_scale", "root_anchor_k_scale", "action_d2_k_scale")
 
 # Component KEYS (the observable breakdown terms; DEFAULTS additionally holds
 # config-only keys like tracking_sigma/stability_window/alive_margin/stop_band_m).
 COMPONENT_KEYS = ("progress", "velocity_tracking", "upright", "alive",
                   "effort", "smoothness", "stability", "fall",
                   "limb_tracking", "com_tracking", "approach_progress",
-                  "stop_tolerance", "posture_hold", "root_anchor", "action_d2")
+                  "stop_tolerance", "posture_hold", "root_anchor", "action_d2",
+                  "posture_hold_k", "root_anchor_k", "action_d2_k")
 
 # ---- Frozen v4 command constants (MEASURED; M7-0 probes P3/P4) ----
 # com anchor: the settled full-body (47.05 kg) standing COM xy
@@ -289,43 +306,61 @@ def _uncommanded_idx(cmd: dict) -> list:
     return [j for j in LIMB_GROUPS["all"] if j not in active]
 
 
-def posture_hold_penalty(m: MeasuredStep, weight) -> float:
-    """−w · mean_{j∉active group} q_j² over MEASURED joint angles in radians (neutral = 0 rad, the pose the
-    calibration reference controller holds). Gates: weight 0, mask bit 0 (limb) off, no measured angles, or an
-    active group that covers every joint ⇒ 0.0."""
-    if not weight:
-        return 0.0
+def posture_sq(m: MeasuredStep):
+    """mean_{j∉active group} q_j² over MEASURED joint angles in radians (neutral = 0 rad, the pose the calibration
+    reference controller holds), or None when gated: mask bit 0 (limb) off, no measured angles, or an active group
+    that covers every joint."""
     cmd = m.commands
     if not cmd.get("mask", (0, 0, 0, 0))[0] or m.joint_pos_rad is None:
-        return 0.0
+        return None
     idx = _uncommanded_idx(cmd)
     if not idx:
-        return 0.0
+        return None
     q = np.asarray(m.joint_pos_rad, dtype=float)[idx]
-    return -float(weight) * float(np.mean(q * q))
+    return float(np.mean(q * q))
+
+
+def root_sq(m: MeasuredStep):
+    """‖root_xy − episode-start root_xy‖² (metres², MEASURED), or None when gated (mask bit 0 off or no offset)."""
+    if not m.commands.get("mask", (0, 0, 0, 0))[0] or m.root_offset_xy is None:
+        return None
+    d = np.asarray(m.root_offset_xy, dtype=float)
+    return float(d @ d)
+
+
+def action_d2_sq(m: MeasuredStep, action, prev_action, prev2_action):
+    """‖a_t − 2a_{t−1} + a_{t−2}‖² over the clipped, encoded actions (the second difference the M5d gate metric
+    measures), or None when gated (no a_{t−2} yet, or mask bit 0 off)."""
+    if prev2_action is None or not m.commands.get("mask", (0, 0, 0, 0))[0]:
+        return None
+    d2 = (np.asarray(action, dtype=np.float64) - 2.0 * np.asarray(prev_action, dtype=np.float64)
+          + np.asarray(prev2_action, dtype=np.float64))
+    return float(d2 @ d2)
+
+
+def posture_hold_penalty(m: MeasuredStep, weight) -> float:
+    """−w · posture_sq (see ``posture_sq``). Gates: weight 0, or the quantity gated ⇒ 0.0."""
+    x = posture_sq(m) if weight else None
+    return 0.0 if x is None else -float(weight) * x
 
 
 def root_anchor_penalty(m: MeasuredStep, weight) -> float:
-    """−w · ‖root_xy − episode-start root_xy‖² (metres², MEASURED). Gates: weight 0, mask bit 0 off, or no
-    measured offset ⇒ 0.0."""
-    if not weight:
-        return 0.0
-    if not m.commands.get("mask", (0, 0, 0, 0))[0] or m.root_offset_xy is None:
-        return 0.0
-    d = np.asarray(m.root_offset_xy, dtype=float)
-    return -float(weight) * float(d @ d)
+    """−w · root_sq (see ``root_sq``). Gates: weight 0, or the quantity gated ⇒ 0.0."""
+    x = root_sq(m) if weight else None
+    return 0.0 if x is None else -float(weight) * x
 
 
 def action_d2_penalty(m: MeasuredStep, action, prev_action, prev2_action, weight) -> float:
-    """−w · ‖a_t − 2a_{t−1} + a_{t−2}‖² over the clipped, encoded actions (the second difference the M5d gate
-    metric measures). Gates: weight 0, mask bit 0 off, or no a_{t−2} yet ⇒ 0.0."""
-    if not weight or prev2_action is None:
+    """−w · action_d2_sq (see ``action_d2_sq``). Gates: weight 0, or the quantity gated ⇒ 0.0."""
+    x = action_d2_sq(m, action, prev_action, prev2_action) if weight else None
+    return 0.0 if x is None else -float(weight) * x
+
+
+def kernel_bonus(x, weight, scale) -> float:
+    """M-B10.1: +w · exp(−x / s) for a non-negative quantity x (bounded in [0, w]); x None (gated) or w 0 ⇒ 0.0."""
+    if not weight or x is None:
         return 0.0
-    if not m.commands.get("mask", (0, 0, 0, 0))[0]:
-        return 0.0
-    d2 = (np.asarray(action, dtype=np.float64) - 2.0 * np.asarray(prev_action, dtype=np.float64)
-          + np.asarray(prev2_action, dtype=np.float64))
-    return -float(weight) * float(d2 @ d2)
+    return float(weight) * float(np.exp(-float(x) / float(scale)))
 
 
 @dataclass
@@ -390,6 +425,10 @@ def compute_reward(m: MeasuredStep, action, prev_action, coeffs: dict | None = N
         if unknown:
             raise ValueError(f"unknown reward coefficients: {sorted(unknown)}")
         c.update(coeffs)
+    for k in KERNEL_SCALE_KEYS:
+        s = float(c[k])
+        if not (np.isfinite(s) and s > 0.0):
+            raise ValueError(f"reward coefficient {k} must be a finite positive scale, got {c[k]!r}")
     action = np.asarray(action, dtype=np.float64)
     prev = np.asarray(prev_action, dtype=np.float64)
     # B4 posture ask (b4_posture1, ONE reward change per Jamie's decision):
@@ -424,6 +463,13 @@ def compute_reward(m: MeasuredStep, action, prev_action, coeffs: dict | None = N
         "posture_hold": posture_hold_penalty(m, c["posture_hold"]),
         "root_anchor": root_anchor_penalty(m, c["root_anchor"]),
         "action_d2": action_d2_penalty(m, action, prev, prev2_action, c["action_d2"]),
+        # ---- M-B10.1 bounded kernel forms (default 0.0; same gates; each in [0, w]) ----
+        "posture_hold_k": kernel_bonus(posture_sq(m) if c["posture_hold_k"] else None,
+                                       c["posture_hold_k"], c["posture_hold_k_scale"]),
+        "root_anchor_k": kernel_bonus(root_sq(m) if c["root_anchor_k"] else None,
+                                      c["root_anchor_k"], c["root_anchor_k_scale"]),
+        "action_d2_k": kernel_bonus(action_d2_sq(m, action, prev, prev2_action) if c["action_d2_k"] else None,
+                                    c["action_d2_k"], c["action_d2_k_scale"]),
     }
     total = float(sum(comp.values()))
     return total, {k: float(v) for k, v in comp.items()}
