@@ -249,9 +249,17 @@ def _has_gate_evidence(rec, trainer_state) -> bool:
                 or int((st.get("_rehearsal") or {}).get("every") or 0) > 0)
 
 
+def _process_nonce_matches(launch: dict | None, nonce: str | None) -> bool:
+    """M-B11: True only for a non-empty nonce equal to the nonce of a well-formed record."""
+    if not nonce or not launch or launch.get("problems") or not launch.get("record"):
+        return False
+    return str(nonce) == str(launch["record"].get("nonce"))
+
+
 def decide(route: str, operation: str, *, ladder_id: str | None = None, source_meta: dict | None = None,
            source_trainer_state: dict | None = None, launch: dict | None = None, run_name: str | None = None,
-           source_checkpoint_sha256: str | None = None, now=None) -> Decision:
+           source_checkpoint_sha256: str | None = None, now=None,
+           process_launch_nonce: str | None = None) -> Decision:
     """Accept or refuse one training request. Pure: reads definitions and the given metadata only.
 
     fresh          `ladder_id` names the ladder to train.
@@ -263,6 +271,11 @@ def decide(route: str, operation: str, *, ladder_id: str | None = None, source_m
     result of ``launch_authorisation.load``) is a valid, unexpired, unconsumed record matching exactly this route,
     operation, ``run_name`` and (for a resume) ``source_checkpoint_sha256``. The record is an input, not a second
     authority; a failure refuses under the existing launch-blocked rule.
+
+    M-B11 (owner decision "Gated Start in dashboard", D11 revised for Phase B only): the flag condition is also met
+    for ONE process when ``process_launch_nonce`` (the CLI passes its ``PB_LAUNCH_NONCE`` environment value, which
+    the dashboard launcher sets in that child only) equals the nonce of the very record given. The record check
+    still applies in full, so a nonce cannot authorise any other record, run or route.
     """
     fails: list = []
     ladder = None
@@ -315,7 +328,7 @@ def decide(route: str, operation: str, *, ladder_id: str | None = None, source_m
         from . import curriculum as _cur
         if route != "cli":
             fails.append((R_S1_LAUNCH_BLOCKED, f"Phase B training runs only through the CLI, not the {route} route"))
-        elif not _cur.M7_PB_LAUNCH_AUTHORISED:
+        elif not (_cur.M7_PB_LAUNCH_AUTHORISED or _process_nonce_matches(launch, process_launch_nonce)):
             fails.append((R_S1_LAUNCH_BLOCKED,
                           "Phase B training is blocked: M7_PB_LAUNCH_AUTHORISED is False (decision D1)"))
         else:

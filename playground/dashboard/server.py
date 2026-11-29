@@ -74,6 +74,9 @@ def create_app(cfg: dict | None = None, db: Database | None = None) -> FastAPI:
     # Brain management (Stage 2): the existing lifecycle behind validated routes.
     from .brains_api import register_brain_routes
     register_brain_routes(app, cfg)
+    # M-B11: gated Phase B Start (launches the gated CLI route with a single-use record; never trains in-process).
+    from .pb_launch_api import register_pb_launch_routes
+    register_pb_launch_routes(app, cfg)
 
     def mem(agent_id: str) -> MemoryStore:
         known = set(agent_ids(cfg)) | {p.name for p in memory_root(cfg).iterdir() if p.is_dir()}

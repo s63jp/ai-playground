@@ -390,6 +390,22 @@
       decision frames from the training process). No scripted gait, no puppet. Pause/stop applies at rollout boundaries
       (≤ 2048 decisions).</span>
   </div>
+  <div class="card" id="pb-card">
+    <h3>Phase B arm training (gated) <span class="muted small">launches the gated CLI route · single-use launch record · DEV gate checks · ladder m7_pb with the ratified settings</span></h3>
+    <div class="form-row">
+      <label>Run name <input type="text" id="pb-name" value="pb_pb1_left_arm_3" style="width:200px"></label>
+      <label>Seed <input type="number" id="pb-seed" value="20261117" min="0" step="1" style="width:110px"></label>
+      <label>Step cap <input type="number" id="pb-steps" value="2000000" min="1" max="2000000" step="100000" style="width:110px"></label>
+      <button type="button" id="pb-authorise" class="btn">Authorise run…</button>
+      <button type="button" id="pb-start" class="btn" disabled>Start</button>
+      <button type="button" id="pb-stop" class="btn" disabled>Stop</button>
+    </div>
+    <div id="pb-record" class="muted small">No record yet: "Authorise run…" asks you to type the run name, then writes a single-use launch record (48 h). Start consumes it.</div>
+    <div id="pb-error" class="muted small"></div>
+    <div id="pb-state" class="muted small" style="margin-top:6px">loading…</div>
+    <div id="pb-gates" style="margin-top:6px"></div>
+    <pre id="pb-log" class="muted small" style="max-height:120px;overflow:auto;margin-top:6px"></pre>
+  </div>
   <div class="cols2">
     <div class="card" id="live-view-card">
       <h3>Training simulation <span class="muted small" id="live-scene-note"></span></h3>
@@ -642,6 +658,7 @@
 <script type="module" src="/static/js/impact_fx.js"></script>
 <script type="module" src="/static/js/player.js"></script>
 <script type="module" src="/static/js/rl_live_tab.js?v=7"></script>
+<script type="module" src="/static/js/pb_launch_panel.js?v=1"></script>
 <script type="module" src="/static/js/studio_panel.js?v=1"></script>
 <script type="module" src="/static/js/brains_panel.js?v=1"></script>
 </body>

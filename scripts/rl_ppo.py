@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import time
 from pathlib import Path
@@ -207,7 +208,9 @@ def cmd_train(a):
     decision = policy.decide("cli", op,
                          ladder_id=(stages_arg or policy.WALKING) if op == "fresh" else stages_arg,
                          source_meta=src_meta, source_trainer_state=src_state,
-                         launch=launch, run_name=a.name, source_checkpoint_sha256=src_ckpt_sha)
+                         launch=launch, run_name=a.name, source_checkpoint_sha256=src_ckpt_sha,
+                         # M-B11: set by the dashboard launcher in this child process only
+                         process_launch_nonce=os.environ.get("PB_LAUNCH_NONCE"))
     _policy_refuse(decision)
     if decision.ladder.pb_family:
         if total_steps > int(launch["record"]["max_decisions"]):
